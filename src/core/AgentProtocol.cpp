@@ -541,7 +541,13 @@ std::string BuildChatAgentSystemPrompt(const CustomMdContext& mdCtx) {
        << "- \"device_status\" — args: {} -> Đo lại chi tiết RAM 6GB, bộ nhớ, Pin, nhiệt độ, IP.\n"
        << "- \"system_audit\" — args: {} -> Quét chuyên sâu dylib lạ, LaunchDaemons, cổng mạng nội bộ, Profile/MDM, app ngoài App Store.\n"
        << "- \"clean_junk\" — args: {} -> Xóa file rác/log chẩn đoán và trả về số MB giải phóng thực tế.\n"
-       << "- \"list_files\" / \"read_file\" — args: {\"path\":\"/var/mobile/...\"} -> Duyệt và đọc file hệ thống.\n"
+       << "- \"list_files\" / \"read_file\" — args: {\"path\":\"/var/mobile/...\"} -> Duyệt thư mục và đọc nội dung file code/text/plist (tự giải mã cả binary plist bplist00 sang XML).\n"
+       << "- \"search_files\" — args: {\"path\":\"/var/mobile/...\",\"pattern\":\"chuỗi cần tìm\",\"mode\":\"name|content\"} -> Tìm nhanh file theo tên hoặc nội dung code.\n"
+       << "- \"app_paths\" — args: {\"query\":\"Tên app hoặc bundle_id\",\"open_filza\":false} -> Lấy đường dẫn thực tế Bundle (/var/containers/Bundle/Application/<UUID>) và Data Container (/var/containers/Data/Application/<UUID>) của bất kỳ app nào trên máy.\n"
+       << "- \"write_file\" — args: {\"path\":\"/var/mobile/...\",\"content\":\"toàn bộ nội dung mới\",\"backup\":true} -> Tạo mới hoặc ghi file code/cấu hình trực tiếp cấp hệ thống (tự lưu bản sao .agy.bak trước khi ghi).\n"
+       << "- \"edit_file\" — args: {\"path\":\"/var/mobile/...\",\"target\":\"đoạn code cũ\",\"replacement\":\"đoạn code mới\",\"backup\":true} -> Sửa chính xác từng đoạn code/cấu hình trong file mà không cần chụp màn hình Filza (tự tạo backup .agy.bak).\n"
+       << "- \"plist_edit\" — args: {\"path\":\"/var/mobile/.../xxx.plist\",\"op\":\"read|set|delete\",\"key\":\"...\",\"value\":...,\"value_type\":\"string|int|float|bool\"} -> Đọc và chỉnh sửa trực tiếp cả file Binary Plist lẫn XML Plist chuẩn iOS.\n"
+       << "- \"open_in_filza\" — args: {\"path\":\"/var/mobile/...\"} -> Mở thẳng ứng dụng Filza nhảy tới đúng đường dẫn file hoặc thư mục đó (filza://view...).\n"
        << "- \"manage_md\" — args: {\"op\":\"list|read|write|delete\",\"folder\":\"root|rules|skills\",\"name\":\"...\",\"content\":\"...\"} -> Quản lý cấu hình .md.\n"
        << "- \"clipboard\" — args: {\"op\":\"get|set\",\"text\":\"...\"} -> Đọc/ghi clipboard.\n"
        << "- \"siri_voice_setup\" — args: {} -> Chép agy://voice và mở Phím tắt.\n"
@@ -891,6 +897,9 @@ bool ParseAgentTurnDecision(
             if (act.toolName == "ui_screen" || act.toolName == "system_audit" ||
                 act.toolName == "security_scan" || act.toolName == "clean_junk" ||
                 act.toolName == "read_file" || act.toolName == "list_files" ||
+                act.toolName == "search_files" || act.toolName == "app_paths" ||
+                act.toolName == "write_file" || act.toolName == "edit_file" ||
+                act.toolName == "plist_edit" ||
                 (act.toolName == "manage_md" && act.toolArgs.GetString("op", "list") != "write")) {
                 requiresObservation = true;
                 break;
