@@ -37,11 +37,11 @@ jobs:
             dist/AutoAgent.ipa
           if-no-files-found: error
 
-      - name: Publish Release Asset v3.0.0
+      - name: Publish Release Asset v3.1.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0
-          name: Antigravity iOS v3.0.0 (Native Siri Instant Engine - Zero Screenshot)
+          tag_name: v3.1.0
+          name: Antigravity iOS v3.1.0 (Full TrollStore/Filza App Detection + Direct Code & Plist Editor)
           files: |
             dist/AutoAgent.tipa
             dist/AutoAgent.ipa
