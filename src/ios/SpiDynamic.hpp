@@ -166,6 +166,12 @@ struct SpiSymbols {
 
 const SpiSymbols& LoadSpi();
 bool ApplyJetsamImmunity(pid_t pid);
-bool SpawnRootDaemonProcess(const char* executablePath, pid_t* outPid, int* outErrno);
+bool SpawnRootDaemonProcess(
+    const char* executablePath,
+    bool forceReplace,
+    int screenWidthPx,
+    int screenHeightPx,
+    pid_t* outPid,
+    int* outErrno);
 
 } // namespace autoagent::ios

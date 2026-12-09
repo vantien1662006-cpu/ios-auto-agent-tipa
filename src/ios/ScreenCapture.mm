@@ -4,13 +4,14 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <ImageIO/ImageIO.h>
-#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 #include <algorithm>
 #include <cmath>
 
-@interface UIScreen (AutoAgentPrivate)
-- (CGRect)_unjailedReferenceBoundsInPixels;
+@protocol AutoAgentCADisplayProto <NSObject>
++ (id)mainDisplay;
+- (CGRect)bounds;
 @end
 
 namespace autoagent::ios {
@@ -22,6 +23,17 @@ ScreenCapturerEngine& ScreenCapturerEngine::Instance() {
 
 ScreenCapturerEngine::~ScreenCapturerEngine() {
     Shutdown();
+}
+
+void ScreenCapturerEngine::SetHintDimensions(int widthPx, int heightPx) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (widthPx >= 320 && heightPx >= 480) {
+        int w = widthPx;
+        int h = heightPx;
+        if (w > h) std::swap(w, h);
+        widthPx_ = w;
+        heightPx_ = h;
+    }
 }
 
 bool ScreenCapturerEngine::Initialize(std::string& outError) {
@@ -36,26 +48,26 @@ bool ScreenCapturerEngine::Initialize(std::string& outError) {
         return false;
     }
 
-    CGSize pxSize = CGSizeZero;
-    UIScreen* mainScreen = [UIScreen mainScreen];
-    if (mainScreen != nil) {
-        if ([mainScreen respondsToSelector:@selector(_unjailedReferenceBoundsInPixels)]) {
-            pxSize = [mainScreen _unjailedReferenceBoundsInPixels].size;
-        }
-        if (pxSize.width <= 0.0 || pxSize.height <= 0.0) {
-            pxSize = mainScreen.nativeBounds.size;
+    // Query QuartzCore CADisplay directly (safe inside headless CLI daemon without UIApplicationMain!)
+    Class caDisplayCls = NSClassFromString(@"CADisplay");
+    if (caDisplayCls != Nil && [caDisplayCls respondsToSelector:@selector(mainDisplay)]) {
+        id<AutoAgentCADisplayProto> disp = [(id)caDisplayCls mainDisplay];
+        if (disp != nil && [disp respondsToSelector:@selector(bounds)]) {
+            CGRect b = [disp bounds];
+            if (b.size.width >= 320.0 && b.size.height >= 480.0) {
+                int w = static_cast<int>(std::lround(b.size.width));
+                int h = static_cast<int>(std::lround(b.size.height));
+                if (w > h) std::swap(w, h);
+                widthPx_ = w;
+                heightPx_ = h;
+            }
         }
     }
 
-    // Fallback to iPhone 14 physical LCD dimensions (1170 x 2532) if queried before SpringBoard sync
-    int w = (pxSize.width >= 320.0) ? static_cast<int>(std::lround(pxSize.width)) : 1170;
-    int h = (pxSize.height >= 480.0) ? static_cast<int>(std::lround(pxSize.height)) : 2532;
-    if (w > h) {
-        std::swap(w, h); // Physical LCD panel scanout is always portrait W x H
+    if (widthPx_ < 320 || heightPx_ < 480) {
+        widthPx_ = 1170;
+        heightPx_ = 2532;
     }
-
-    widthPx_ = w;
-    heightPx_ = h;
 
     constexpr int kBytesPerElement = 4;
     constexpr unsigned int kPixelFormatBGRA = 0x42475241U; // 'BGRA'
@@ -81,7 +93,7 @@ bool ScreenCapturerEngine::Initialize(std::string& outError) {
 
     surface_ = IOSurfaceCreate((__bridge CFDictionaryRef)props);
     if (surface_ == nullptr) {
-        outError = "IOSurfaceCreate thất bại (kiểm tra entitlement IOSurface / no-sandbox)";
+        outError = "IOSurfaceCreate thất bại (kiểm tra entitlement IOSurface / no-container)";
         return false;
     }
 
@@ -111,7 +123,6 @@ bool ScreenCapturerEngine::CaptureJpegFrame(
         std::lock_guard<std::mutex> lk(mutex_);
         const SpiSymbols& spi = LoadSpi();
 
-        // Render physical LCD framebuffer into IOSurface
         spi.CARenderServerRenderDisplay(0, CFSTR("LCD"), surface_, 0, 0);
 
         uint32_t seed = 0;
@@ -172,7 +183,6 @@ bool ScreenCapturerEngine::CaptureJpegFrame(
             CGImageRelease(fullImage);
         }
 
-        // Unlock IOSurface immediately after pixel copy/downscale completes
         IOSurfaceUnlock(surface_, kIOSurfaceLockReadOnly, &seed);
         if (colorSpace) CGColorSpaceRelease(colorSpace);
 

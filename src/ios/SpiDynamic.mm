@@ -87,7 +87,13 @@ bool ApplyJetsamImmunity(pid_t pid) {
     return (rc1 == 0 || rc3 == 0 || rc5 == 0);
 }
 
-bool SpawnRootDaemonProcess(const char* executablePath, pid_t* outPid, int* outErrno) {
+bool SpawnRootDaemonProcess(
+    const char* executablePath,
+    bool forceReplace,
+    int screenWidthPx,
+    int screenHeightPx,
+    pid_t* outPid,
+    int* outErrno) {
     if (!executablePath) {
         if (outErrno) *outErrno = EINVAL;
         return false;
@@ -119,14 +125,34 @@ bool SpawnRootDaemonProcess(const char* executablePath, pid_t* outPid, int* outE
         spi.posix_spawnattr_set_persona_gid_np(&attr, 0);
     }
 
-    char* argv[] = {
+    char wBuf[24];
+    char hBuf[24];
+    snprintf(wBuf, sizeof(wBuf), "%d", screenWidthPx > 0 ? screenWidthPx : 1170);
+    snprintf(hBuf, sizeof(hBuf), "%d", screenHeightPx > 0 ? screenHeightPx : 2532);
+
+    char* argvReplace[] = {
         const_cast<char*>(executablePath),
         const_cast<char*>("--daemon"),
+        const_cast<char*>("--replace"),
+        const_cast<char*>("--width"),
+        wBuf,
+        const_cast<char*>("--height"),
+        hBuf,
+        nullptr
+    };
+
+    char* argvNormal[] = {
+        const_cast<char*>(executablePath),
+        const_cast<char*>("--daemon"),
+        const_cast<char*>("--width"),
+        wBuf,
+        const_cast<char*>("--height"),
+        hBuf,
         nullptr
     };
 
     pid_t pid = 0;
-    rc = posix_spawn(&pid, executablePath, nullptr, &attr, argv, environ);
+    rc = posix_spawn(&pid, executablePath, nullptr, &attr, forceReplace ? argvReplace : argvNormal, environ);
     posix_spawnattr_destroy(&attr);
 
     if (rc != 0) {

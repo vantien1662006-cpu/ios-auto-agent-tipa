@@ -20,6 +20,7 @@ class ScreenCapturerEngine {
 public:
     static ScreenCapturerEngine& Instance();
 
+    void SetHintDimensions(int widthPx, int heightPx);
     bool Initialize(std::string& outError);
     void Shutdown();
 
