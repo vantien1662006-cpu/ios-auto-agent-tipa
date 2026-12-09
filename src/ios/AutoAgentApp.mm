@@ -105,6 +105,50 @@ HttpResult CallLlmHttpOnce(
     return res;
 }
 
+std::vector<std::string> SplitApiKeys(const std::string& rawKeys) {
+    std::vector<std::string> keys;
+    std::string cur;
+    for (char c : rawKeys) {
+        if (c == ',' || c == ';' || c == '\n' || c == '\r' || c == ' ') {
+            if (!cur.empty()) {
+                keys.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) keys.push_back(cur);
+    if (keys.empty() && !rawKeys.empty()) keys.push_back(rawKeys);
+    return keys;
+}
+
+bool IsQuotaOrRateLimitFailure(int httpStatus, const std::string& errOrBody) {
+    if (httpStatus == 429) return true;
+    return errOrBody.find("Quota exceeded") != std::string::npos ||
+           errOrBody.find("exceeded your current quota") != std::string::npos ||
+           errOrBody.find("RESOURCE_EXHAUSTED") != std::string::npos;
+}
+
+std::vector<std::string> BuildModelFallbackChain(const AgentConfig& cfg) {
+    std::vector<std::string> chain;
+    if (!cfg.model.empty()) chain.push_back(cfg.model);
+    if (cfg.provider == ProviderKind::Gemini && cfg.apiKey.rfind("AQ.", 0) != 0) {
+        const char* kFreeHighQuota[] = {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"};
+        for (const char* m : kFreeHighQuota) {
+            bool exists = false;
+            for (const auto& existing : chain) {
+                if (existing == m) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) chain.push_back(m);
+        }
+    }
+    return chain;
+}
+
 HttpResult CallLlmHttp(
     const std::string& urlStr,
     const std::string& bearerToken,
@@ -663,8 +707,16 @@ HttpResult CallLlmHttp(
     [modelChips2 addArrangedSubview:[self makeModelChip:@"gemini-4-hydrogen"]];
     [stack addArrangedSubview:modelChips2];
 
+    UIStackView* modelChips3 = [[UIStackView alloc] init];
+    modelChips3.axis = UILayoutConstraintAxisHorizontal;
+    modelChips3.spacing = 6;
+    modelChips3.distribution = UIStackViewDistributionFillEqually;
+    [modelChips3 addArrangedSubview:[self makeModelChip:@"gemini-3.5-flash-lite"]];
+    [modelChips3 addArrangedSubview:[self makeModelChip:@"gemini-3.1-flash-lite"]];
+    [stack addArrangedSubview:modelChips3];
+
     UILabel* keyHint = [[UILabel alloc] init];
-    keyHint.text = @"💡 Key AQ.* (Cloud Billing/$300 Trial): chạy gemini-4-carbon / argon / neon.\n💡 Key AIza* (AI Studio miễn phí): chọn gemini-4-hydrogen.";
+    keyHint.text = @"💡 Key AIza* miễn phí: gemini-4-hydrogen (20 lượt/ngày) — khi hết 20 lượt app tự chuyển mượt sang gemini-3.5-flash-lite & 3.1-flash-lite (1.500 lượt/ngày). Có thể dán nhiều key cách nhau dấu phẩy (,).";
     keyHint.textColor = AgyColor(148, 163, 184);
     keyHint.font = [UIFont systemFontOfSize:11.5];
     keyHint.numberOfLines = 0;
@@ -1155,36 +1207,60 @@ HttpResult CallLlmHttp(
         }
         prompt += "CÂU HỎI PHỤ HIỆN TẠI: " + qStd + "\nTrả về JSON {\"type\":\"reply\",\"reply\":\"...\"}:";
 
-        std::string url = (cfg.provider == ProviderKind::OpenAICompat)
-                              ? BuildOpenAIEndpointUrl(cfg)
-                              : BuildGeminiEndpointUrl(cfg);
-        std::string bearer = (cfg.provider == ProviderKind::OpenAICompat) ? cfg.apiKey : "";
-        std::string reqBody = (cfg.provider == ProviderKind::OpenAICompat)
-                                  ? BuildOpenAIRequestJson(cfg, sys, prompt, "")
-                                  : BuildGeminiRequestJson(cfg, sys, prompt, "");
-
         std::string answerText;
-        for (int tries = 0; tries < 2; ++tries) {
-            HttpResult hr = CallLlmHttp(url, bearer, reqBody, *token);
-            if (token->load(std::memory_order_acquire)) return;
-            if (!hr.error.empty() && hr.body.empty()) {
-                answerText = "⚠️ Lỗi mạng: " + hr.error;
-                break;
-            }
-            std::string modelTxt, extErr;
-            if (!ExtractLlmTextFromProviderResponse(cfg.provider, hr.body, modelTxt, extErr)) {
-                answerText = "⚠️ " + extErr;
-                break;
-            }
-            AgentTurnDecision dec;
-            std::string pErr;
-            if (ParseAgentTurnDecision(modelTxt, dec, pErr) && !dec.replyText.empty()) {
-                answerText = dec.replyText;
-                break;
+        std::vector<std::string> keys = SplitApiKeys(cfg.apiKey);
+        std::vector<std::string> models = BuildModelFallbackChain(cfg);
+        bool answered = false;
+
+        for (const auto& mName : models) {
+            if (answered) break;
+            for (const auto& kVal : keys) {
+                if (answered) break;
+                AgentConfig tryCfg = cfg;
+                tryCfg.model = mName;
+                tryCfg.apiKey = kVal;
+                std::string url = (tryCfg.provider == ProviderKind::OpenAICompat)
+                                      ? BuildOpenAIEndpointUrl(tryCfg)
+                                      : BuildGeminiEndpointUrl(tryCfg);
+                std::string bearer = (tryCfg.provider == ProviderKind::OpenAICompat) ? tryCfg.apiKey : "";
+                std::string reqBody = (tryCfg.provider == ProviderKind::OpenAICompat)
+                                          ? BuildOpenAIRequestJson(tryCfg, sys, prompt, "")
+                                          : BuildGeminiRequestJson(tryCfg, sys, prompt, "");
+
+                bool quotaHit = false;
+                for (int tries = 0; tries < 2; ++tries) {
+                    HttpResult hr = CallLlmHttp(url, bearer, reqBody, *token);
+                    if (token->load(std::memory_order_acquire)) return;
+                    if (IsQuotaOrRateLimitFailure(hr.statusCode, hr.body)) {
+                        quotaHit = true;
+                        break;
+                    }
+                    if (!hr.error.empty() && hr.body.empty()) {
+                        answerText = "⚠️ Lỗi mạng: " + hr.error;
+                        break;
+                    }
+                    std::string modelTxt, extErr;
+                    if (!ExtractLlmTextFromProviderResponse(tryCfg.provider, hr.body, modelTxt, extErr)) {
+                        if (IsQuotaOrRateLimitFailure(hr.statusCode, extErr)) {
+                            quotaHit = true;
+                        } else {
+                            answerText = "⚠️ " + extErr;
+                        }
+                        break;
+                    }
+                    AgentTurnDecision dec;
+                    std::string pErr;
+                    if (ParseAgentTurnDecision(modelTxt, dec, pErr) && !dec.replyText.empty()) {
+                        answerText = dec.replyText;
+                        answered = true;
+                        break;
+                    }
+                }
+                if (!quotaHit && !answered && !answerText.empty()) break;
             }
         }
         if (answerText.empty()) {
-            answerText = "⚠️ Phản hồi bị ngắt, vui lòng bấm Hỏi lại.";
+            answerText = "⚠️ Đã hết hạn mức hoặc phản hồi bị ngắt, vui lòng thử lại.";
         }
 
         NSString* nsAns = ToNs(answerText);
@@ -2184,8 +2260,14 @@ HttpResult CallLlmHttp(
         std::vector<std::string> fingerprints;
         std::string latestJpegB64;
         std::string finalAnswer;
+        AgentConfig activeCfg = cfg;
+        std::vector<std::string> candidateKeys = SplitApiKeys(cfg.apiKey);
+        std::vector<std::string> candidateModels = BuildModelFallbackChain(cfg);
+        size_t activeKeyIdx = 0;
+        size_t activeModelIdx = 0;
+        bool announcedFallback = false;
 
-        for (int step = 1; step <= cfg.maxSteps; ++step) {
+        for (int step = 1; step <= activeCfg.maxSteps; ++step) {
             if (self->_abortFlag.load(std::memory_order_acquire)) {
                 finalAnswer = "⏹ Đã dừng thực thi theo yêu cầu của bạn.";
                 break;
@@ -2197,16 +2279,8 @@ HttpResult CallLlmHttp(
                 userMsg,
                 observations,
                 step,
-                cfg.maxSteps,
+                activeCfg.maxSteps,
                 stuck);
-
-            std::string url = (cfg.provider == ProviderKind::OpenAICompat)
-                                  ? BuildOpenAIEndpointUrl(cfg)
-                                  : BuildGeminiEndpointUrl(cfg);
-            std::string bearer = (cfg.provider == ProviderKind::OpenAICompat) ? cfg.apiKey : "";
-            std::string reqBody = (cfg.provider == ProviderKind::OpenAICompat)
-                                      ? BuildOpenAIRequestJson(cfg, sysPrompt, stepPrompt, latestJpegB64)
-                                      : BuildGeminiRequestJson(cfg, sysPrompt, stepPrompt, latestJpegB64);
 
             HttpResult httpRes;
             std::string modelText, extractErr;
@@ -2214,15 +2288,66 @@ HttpResult CallLlmHttp(
             std::string parseErr;
             bool turnParsedOk = false;
 
-            for (int genTry = 0; genTry < 2; ++genTry) {
-                httpRes = CallLlmHttp(url, bearer, reqBody, self->_abortFlag);
-                if (self->_abortFlag.load(std::memory_order_acquire)) break;
-                if (!httpRes.error.empty() && httpRes.body.empty()) break;
-                if (!ExtractLlmTextFromProviderResponse(cfg.provider, httpRes.body, modelText, extractErr)) break;
-                if (ParseAgentTurnDecision(modelText, decision, parseErr)) {
-                    turnParsedOk = true;
-                    break;
+            while (activeModelIdx < candidateModels.size()) {
+                activeCfg.model = candidateModels[activeModelIdx];
+                activeCfg.apiKey = candidateKeys[activeKeyIdx];
+
+                std::string url = (activeCfg.provider == ProviderKind::OpenAICompat)
+                                      ? BuildOpenAIEndpointUrl(activeCfg)
+                                      : BuildGeminiEndpointUrl(activeCfg);
+                std::string bearer = (activeCfg.provider == ProviderKind::OpenAICompat) ? activeCfg.apiKey : "";
+                std::string reqBody = (activeCfg.provider == ProviderKind::OpenAICompat)
+                                          ? BuildOpenAIRequestJson(activeCfg, sysPrompt, stepPrompt, latestJpegB64)
+                                          : BuildGeminiRequestJson(activeCfg, sysPrompt, stepPrompt, latestJpegB64);
+
+                bool quotaExhaustedOnCurrent = false;
+                modelText.clear();
+                extractErr.clear();
+
+                for (int genTry = 0; genTry < 2; ++genTry) {
+                    httpRes = CallLlmHttp(url, bearer, reqBody, self->_abortFlag);
+                    if (self->_abortFlag.load(std::memory_order_acquire)) break;
+                    if (IsQuotaOrRateLimitFailure(httpRes.statusCode, httpRes.body)) {
+                        quotaExhaustedOnCurrent = true;
+                        break;
+                    }
+                    if (!httpRes.error.empty() && httpRes.body.empty()) break;
+                    if (!ExtractLlmTextFromProviderResponse(activeCfg.provider, httpRes.body, modelText, extractErr)) {
+                        if (IsQuotaOrRateLimitFailure(httpRes.statusCode, extractErr)) {
+                            quotaExhaustedOnCurrent = true;
+                        }
+                        break;
+                    }
+                    if (ParseAgentTurnDecision(modelText, decision, parseErr)) {
+                        turnParsedOk = true;
+                        break;
+                    }
                 }
+
+                if (self->_abortFlag.load(std::memory_order_acquire) || turnParsedOk) break;
+
+                if (quotaExhaustedOnCurrent) {
+                    if (activeKeyIdx + 1 < candidateKeys.size()) {
+                        ++activeKeyIdx;
+                        continue;
+                    }
+                    if (activeModelIdx + 1 < candidateModels.size()) {
+                        activeKeyIdx = 0;
+                        ++activeModelIdx;
+                        std::string nextModel = candidateModels[activeModelIdx];
+                        if (!announcedFallback) {
+                            announcedFallback = true;
+                            NSString* fbPill = ToNs("⚡ Hết 20 lượt miễn phí/ngày của " + cfg.model +
+                                                    " → tự chuyển sang " + nextModel);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                __strong __typeof__(weakSelf) s = weakSelf;
+                                if (s) [s addToolPill:fbPill toCard:cardRefs];
+                            });
+                        }
+                        continue;
+                    }
+                }
+                break;
             }
             latestJpegB64.clear(); // Only attach screenshot to the immediate turn following its capture
 

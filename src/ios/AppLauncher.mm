@@ -42,6 +42,16 @@ std::string NormalizeStdFold(const std::string& utf8) {
     return NormalizeFold(ns);
 }
 
+std::string CompactAlnum(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c == ' ' || c == '-' || c == '_' || c == '.') continue;
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
 id<AutoAgentLSWorkspaceProto> GetWorkspace() {
     Class cls = NSClassFromString(@"LSApplicationWorkspace");
     if (cls == Nil || ![cls respondsToSelector:@selector(defaultWorkspace)]) {
@@ -180,20 +190,29 @@ bool AppLauncher::LaunchApp(
             targetBid = ResolveCommonAlias(qFold);
 
             if (targetBid.empty() && !qFold.empty()) {
-                // Exact folded display name match first
+                const std::string qCompact = CompactAlnum(qFold);
+                // Exact folded or space-stripped display name match first (e.g. "tik tok" == "TikTok")
                 for (const auto& app : apps) {
-                    if (NormalizeStdFold(app.displayName) == qFold || NormalizeStdFold(app.bundleId) == qFold) {
+                    std::string nFold = NormalizeStdFold(app.displayName);
+                    std::string bFold = NormalizeStdFold(app.bundleId);
+                    if (nFold == qFold || bFold == qFold ||
+                        (!qCompact.empty() && CompactAlnum(nFold) == qCompact)) {
                         targetBid = app.bundleId;
                         break;
                     }
                 }
             }
             if (targetBid.empty() && !qFold.empty()) {
-                // Substring match
+                const std::string qCompact = CompactAlnum(qFold);
+                // Substring match (both normal and space-stripped)
                 for (const auto& app : apps) {
                     std::string nFold = NormalizeStdFold(app.displayName);
                     std::string bFold = NormalizeStdFold(app.bundleId);
-                    if (nFold.find(qFold) != std::string::npos || bFold.find(qFold) != std::string::npos) {
+                    if (nFold.find(qFold) != std::string::npos ||
+                        bFold.find(qFold) != std::string::npos ||
+                        (!qCompact.empty() &&
+                         (CompactAlnum(nFold).find(qCompact) != std::string::npos ||
+                          CompactAlnum(bFold).find(qCompact) != std::string::npos))) {
                         targetBid = app.bundleId;
                         break;
                     }
