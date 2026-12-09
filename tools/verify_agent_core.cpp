@@ -115,6 +115,11 @@ int main() {
         EXPECT_TRUE(BuildGeminiEndpointUrl(aqCfg) ==
                     "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-4-carbon:generateContent?key=AQ.Ab8RN6TestExpressKey");
 
+        // Verify Gemini 4 LOW thinkingLevel & removal of deprecated temperature parameter
+        std::string gem4Req = BuildGeminiRequestJson(cfg, "sys", "Hello", "");
+        EXPECT_TRUE(gem4Req.find("\"thinkingLevel\":\"LOW\"") != std::string::npos);
+        EXPECT_TRUE(gem4Req.find("\"temperature\"") == std::string::npos);
+
         cfg.voiceReplyEnabled = true;
         JsonValue masked = cfg.ToJson(true);
         AgentConfig merged = AgentConfig::FromJson(masked, cfg);
