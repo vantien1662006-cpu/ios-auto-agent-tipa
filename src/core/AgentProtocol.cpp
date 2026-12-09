@@ -657,8 +657,10 @@ std::string BuildGeminiRequestJson(
         JsonValue thinkCfg = JsonValue::MakeObject();
         thinkCfg.Set("thinkingLevel", JsonValue::MakeString("LOW"));
         genCfg.Set("thinkingConfig", std::move(thinkCfg));
+        genCfg.Set("maxOutputTokens", JsonValue::MakeNumber(32768));
     } else {
         genCfg.Set("temperature", JsonValue::MakeNumber(0.15));
+        genCfg.Set("maxOutputTokens", JsonValue::MakeNumber(8192));
     }
     genCfg.Set("responseMimeType", JsonValue::MakeString("application/json"));
     root.Set("generationConfig", std::move(genCfg));
@@ -736,15 +738,19 @@ bool ExtractLlmTextFromProviderResponse(
             outError = "Gemini phản hồi rỗng";
             return false;
         }
+        std::string combined;
         for (const auto& part : parts->arrVal) {
             if (part.Find("thought") && part.GetBool("thought", false)) {
                 continue;
             }
             std::string txt = part.GetString("text");
             if (!txt.empty()) {
-                outModelText = txt;
-                return true;
+                combined += txt;
             }
+        }
+        if (!combined.empty()) {
+            outModelText = std::move(combined);
+            return true;
         }
         outModelText = parts->arrVal.back().GetString("text");
         return !outModelText.empty();
@@ -770,15 +776,40 @@ bool ParseAgentTurnDecision(
     std::string& outError) {
     std::string candidate = ExtractFirstJsonObject(rawModelText);
     if (candidate.empty()) {
-        // Fallback: if model answered plain prose directly without JSON wrapper, treat as direct reply!
-        if (!rawModelText.empty()) {
-            outDecision = AgentTurnDecision{};
-            outDecision.isFinalReply = true;
-            outDecision.replyText = rawModelText;
-            return true;
+        std::string trimmed = rawModelText;
+        size_t firstNonWs = 0;
+        while (firstNonWs < trimmed.size() &&
+               (trimmed[firstNonWs] == ' ' || trimmed[firstNonWs] == '\t' ||
+                trimmed[firstNonWs] == '\r' || trimmed[firstNonWs] == '\n')) {
+            ++firstNonWs;
         }
-        outError = "Phản hồi trống";
-        return false;
+        trimmed.erase(0, firstNonWs);
+        if (trimmed.rfind("```json", 0) == 0) {
+            trimmed.erase(0, 7);
+        } else if (trimmed.rfind("```", 0) == 0) {
+            trimmed.erase(0, 3);
+        }
+        firstNonWs = 0;
+        while (firstNonWs < trimmed.size() &&
+               (trimmed[firstNonWs] == ' ' || trimmed[firstNonWs] == '\t' ||
+                trimmed[firstNonWs] == '\r' || trimmed[firstNonWs] == '\n')) {
+            ++firstNonWs;
+        }
+        trimmed.erase(0, firstNonWs);
+
+        if (trimmed.empty()) {
+            outError = "Phản hồi trống";
+            return false;
+        }
+        if (trimmed.front() == '{') {
+            outError = "Phản hồi JSON bị ngắt giữa chừng, cần sinh lại đầy đủ JSON object";
+            return false;
+        }
+        // Fallback only when model genuinely answered plain prose (not truncated JSON)
+        outDecision = AgentTurnDecision{};
+        outDecision.isFinalReply = true;
+        outDecision.replyText = trimmed;
+        return true;
     }
 
     JsonValue obj;
