@@ -1,6 +1,7 @@
 #pragma once
 
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <mutex>
 #include <string>
 
@@ -36,7 +37,7 @@ private:
     int widthPx_ = 1170;
     int heightPx_ = 2532;
     size_t bytesPerRow_ = 0;
-    struct __IOSurface* surface_ = nullptr;
+    IOSurfaceRef surface_ = nullptr;
 };
 
 } // namespace autoagent::ios
