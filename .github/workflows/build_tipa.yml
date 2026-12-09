@@ -37,11 +37,11 @@ jobs:
             dist/AutoAgent.ipa
           if-no-files-found: error
 
-      - name: Publish Release Asset v2.1.1
+      - name: Publish Release Asset v2.2.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.1
-          name: Antigravity iOS v2.1.1 (Fast Gemini 4 Thinking + Header Fix + AQ.* Carbon)
+          tag_name: v2.2.0
+          name: Antigravity iOS v2.2.0 (Quote + Side Question + Copy/Reuse + Gemini 4 Fix)
           files: |
             dist/AutoAgent.tipa
             dist/AutoAgent.ipa
