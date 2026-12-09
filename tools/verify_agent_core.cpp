@@ -104,6 +104,17 @@ int main() {
 
         AgentConfig cfg;
         cfg.apiKey = "AIzaSyTestKey123456";
+        cfg.model = "gemini-4-hydrogen";
+        EXPECT_TRUE(BuildGeminiEndpointUrl(cfg) ==
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=AIzaSyTestKey123456");
+
+        // Verify native AQ.* (Antigravity / Vertex AI Express Mode) auto-routing + Gemini 4 Carbon
+        AgentConfig aqCfg;
+        aqCfg.apiKey = "AQ.Ab8RN6TestExpressKey";
+        aqCfg.model = "gemini-4-carbon";
+        EXPECT_TRUE(BuildGeminiEndpointUrl(aqCfg) ==
+                    "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-4-carbon:generateContent?key=AQ.Ab8RN6TestExpressKey");
+
         cfg.voiceReplyEnabled = true;
         JsonValue masked = cfg.ToJson(true);
         AgentConfig merged = AgentConfig::FromJson(masked, cfg);
