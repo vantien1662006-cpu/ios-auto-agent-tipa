@@ -618,7 +618,6 @@ std::string BuildGeminiRequestJson(
     const std::string& systemPrompt,
     const std::string& userPrompt,
     const std::string& base64Jpeg) {
-    (void)cfg;
     JsonValue root = JsonValue::MakeObject();
 
     JsonValue sysInst = JsonValue::MakeObject();
@@ -652,7 +651,15 @@ std::string BuildGeminiRequestJson(
     root.Set("contents", std::move(contents));
 
     JsonValue genCfg = JsonValue::MakeObject();
-    genCfg.Set("temperature", JsonValue::MakeNumber(0.15));
+    const bool isGemini3Or4 = (cfg.model.rfind("gemini-4", 0) == 0) ||
+                              (cfg.model.rfind("gemini-3", 0) == 0);
+    if (isGemini3Or4) {
+        JsonValue thinkCfg = JsonValue::MakeObject();
+        thinkCfg.Set("thinkingLevel", JsonValue::MakeString("LOW"));
+        genCfg.Set("thinkingConfig", std::move(thinkCfg));
+    } else {
+        genCfg.Set("temperature", JsonValue::MakeNumber(0.15));
+    }
     genCfg.Set("responseMimeType", JsonValue::MakeString("application/json"));
     root.Set("generationConfig", std::move(genCfg));
 
