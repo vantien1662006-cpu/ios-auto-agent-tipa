@@ -609,7 +609,7 @@ HttpResult CallLlmHttp(
     [self.providerSeg addTarget:self action:@selector(onProviderChanged) forControlEvents:UIControlEventValueChanged];
     [stack addArrangedSubview:self.providerSeg];
 
-    self.apiKeyField = [self makeInput:(!cfg.apiKey.empty() ? @"Đã lưu API Key (nhập mới để đổi)" : @"Dán Gemini API Key (AIzaSy...)") secure:YES];
+    self.apiKeyField = [self makeInput:(!cfg.apiKey.empty() ? @"Đã lưu Key (nhập mới để đổi)" : @"Dán Key AQ.... (Antigravity) hoặc AIza...") secure:YES];
     [stack addArrangedSubview:self.apiKeyField];
 
     UIStackView* keyBtnRow = [[UIStackView alloc] init];
@@ -618,23 +618,30 @@ HttpResult CallLlmHttp(
     keyBtnRow.distribution = UIStackViewDistributionFillEqually;
 
     UIButton* pasteKeyBtn = [self makeBtn:@"📋 Dán Key từ Clipboard" bg:AgyColor(30, 41, 59) action:@selector(onPasteKey)];
-    UIButton* getKeyBtn = [self makeBtn:@"🔑 Lấy Key AI Studio" bg:AgyColor(30, 41, 59) action:@selector(onOpenAiStudio)];
+    UIButton* getKeyBtn = [self makeBtn:@"🔑 Mở trang lấy Key" bg:AgyColor(30, 41, 59) action:@selector(onOpenAiStudio)];
     [keyBtnRow addArrangedSubview:pasteKeyBtn];
     [keyBtnRow addArrangedSubview:getKeyBtn];
     [stack addArrangedSubview:keyBtnRow];
 
-    self.modelField = [self makeInput:@"Model (vd: gemini-2.5-flash)" secure:NO];
+    self.modelField = [self makeInput:@"Model (vd: gemini-4-carbon)" secure:NO];
     self.modelField.text = ToNs(cfg.model);
     [stack addArrangedSubview:self.modelField];
 
-    UIStackView* modelChips = [[UIStackView alloc] init];
-    modelChips.axis = UILayoutConstraintAxisHorizontal;
-    modelChips.spacing = 6;
-    modelChips.distribution = UIStackViewDistributionFillEqually;
-    [modelChips addArrangedSubview:[self makeModelChip:@"gemini-2.5-flash"]];
-    [modelChips addArrangedSubview:[self makeModelChip:@"gemini-2.5-pro"]];
-    [modelChips addArrangedSubview:[self makeModelChip:@"gemini-4-hydrogen"]];
-    [stack addArrangedSubview:modelChips];
+    UIStackView* modelChips1 = [[UIStackView alloc] init];
+    modelChips1.axis = UILayoutConstraintAxisHorizontal;
+    modelChips1.spacing = 6;
+    modelChips1.distribution = UIStackViewDistributionFillEqually;
+    [modelChips1 addArrangedSubview:[self makeModelChip:@"gemini-4-carbon"]];
+    [modelChips1 addArrangedSubview:[self makeModelChip:@"gemini-4-argon"]];
+    [stack addArrangedSubview:modelChips1];
+
+    UIStackView* modelChips2 = [[UIStackView alloc] init];
+    modelChips2.axis = UILayoutConstraintAxisHorizontal;
+    modelChips2.spacing = 6;
+    modelChips2.distribution = UIStackViewDistributionFillEqually;
+    [modelChips2 addArrangedSubview:[self makeModelChip:@"gemini-4-neon"]];
+    [modelChips2 addArrangedSubview:[self makeModelChip:@"gemini-4-hydrogen"]];
+    [stack addArrangedSubview:modelChips2];
 
     self.baseUrlField = [self makeInput:@"Base URL" secure:NO];
     self.baseUrlField.text = ToNs(cfg.baseUrl);
@@ -734,7 +741,7 @@ HttpResult CallLlmHttp(
 - (void)onProviderChanged {
     if (self.providerSeg.selectedSegmentIndex == 0) {
         self.baseUrlField.text = @"https://generativelanguage.googleapis.com";
-        if ([self.modelField.text hasPrefix:@"gpt"]) self.modelField.text = @"gemini-2.5-flash";
+        if ([self.modelField.text hasPrefix:@"gpt"]) self.modelField.text = @"gemini-4-carbon";
     } else {
         self.baseUrlField.text = @"https://api.openai.com/v1";
         if ([self.modelField.text hasPrefix:@"gemini"]) self.modelField.text = @"gpt-4.1-mini";
