@@ -11,6 +11,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -41,7 +42,7 @@ struct HttpResult {
     std::string error;
 };
 
-HttpResult CallLlmHttp(
+HttpResult CallLlmHttpOnce(
     const std::string& urlStr,
     const std::string& bearerToken,
     const std::string& jsonBody,
@@ -99,6 +100,25 @@ HttpResult CallLlmHttp(
         }
         if (respErr != nil && res.body.empty()) {
             res.error = ToStd([respErr localizedDescription]);
+        }
+    }
+    return res;
+}
+
+HttpResult CallLlmHttp(
+    const std::string& urlStr,
+    const std::string& bearerToken,
+    const std::string& jsonBody,
+    const std::atomic<bool>& cancelFlag) {
+    HttpResult res;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        res = CallLlmHttpOnce(urlStr, bearerToken, jsonBody, cancelFlag);
+        if (cancelFlag.load(std::memory_order_acquire)) return res;
+        const bool transientStatus = (res.statusCode == 502 || res.statusCode == 503 || res.statusCode == 504);
+        if (!transientStatus) return res;
+        for (int w = 0; w < 10 * (attempt + 1); ++w) {
+            if (cancelFlag.load(std::memory_order_acquire)) return res;
+            [NSThread sleepForTimeInterval:0.12];
         }
     }
     return res;
@@ -826,13 +846,372 @@ HttpResult CallLlmHttp(
 @end
 
 // ============================================================================
-// 4. Main Antigravity Conversational Chat Canvas ViewController
+// 4. Selectable Chat TextView + Side Question Modal Sheet
+// ============================================================================
+@interface AgyActionButton : UIButton
+@property (nonatomic, copy) void (^tapHandler)(AgyActionButton* sender);
+@end
+
+@implementation AgyActionButton
++ (instancetype)buttonWithTitle:(NSString*)title handler:(void (^)(AgyActionButton* sender))handler {
+    AgyActionButton* b = [AgyActionButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:AgyColor(148, 163, 184) forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    b.backgroundColor = AgyColor(18, 25, 39);
+    b.layer.cornerRadius = 7;
+    b.layer.borderWidth = 1;
+    b.layer.borderColor = AgyColor(30, 41, 59).CGColor;
+    b.contentEdgeInsets = UIEdgeInsetsMake(4, 8, 4, 8);
+    b.tapHandler = handler;
+    [b addTarget:b action:@selector(onSelfTapped) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)onSelfTapped {
+    if (self.tapHandler) self.tapHandler(self);
+}
+@end
+
+@interface AgySelectableChatTextView : UITextView
+@property (nonatomic, copy) void (^onQuoteSelection)(NSString* text);
+@property (nonatomic, copy) void (^onSideQuestionSelection)(NSString* text);
+- (NSString*)selectedOrFullText;
+@end
+
+@implementation AgySelectableChatTextView
+- (NSString*)selectedOrFullText {
+    NSString* full = self.text ?: @"";
+    NSRange r = self.selectedRange;
+    if (r.location != NSNotFound && r.length > 0 && NSMaxRange(r) <= full.length) {
+        NSString* sub = [[full substringWithRange:r]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (sub.length > 0) return sub;
+    }
+    return [full stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+@end
+
+@interface AgySideQuestionViewController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString* quotedSnippet;
+@property (nonatomic, strong) UIScrollView* scrollView;
+@property (nonatomic, strong) UIStackView* qaStack;
+@property (nonatomic, strong) UITextField* questionField;
+@property (nonatomic, strong) UIButton* askButton;
+@property (nonatomic, strong) NSLayoutConstraint* bottomConstraint;
+- (void)setMainContext:(const std::vector<ChatTurnMessage>&)ctx;
+@end
+
+@implementation AgySideQuestionViewController {
+    std::shared_ptr<std::atomic<bool>> _cancelToken;
+    std::vector<ChatTurnMessage> _mainContextSnapshot;
+    std::vector<ChatTurnMessage> _sideHistory;
+    bool _busy;
+}
+
+- (void)setMainContext:(const std::vector<ChatTurnMessage>&)ctx {
+    _mainContextSnapshot = ctx;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    _cancelToken = std::make_shared<std::atomic<bool>>(false);
+    _busy = false;
+
+    self.view.backgroundColor = AgyColor(10, 14, 22);
+    self.title = @"💬 Side Question";
+
+    UIBarButtonItem* closeItem = [[UIBarButtonItem alloc] initWithTitle:@"Đóng"
+                                                                  style:UIBarButtonItemStyleDone
+                                                                 target:self
+                                                                 action:@selector(onClose)];
+    closeItem.tintColor = AgyColor(56, 189, 248);
+    self.navigationItem.leftBarButtonItem = closeItem;
+
+    UIView* quoteCard = [[UIView alloc] init];
+    quoteCard.translatesAutoresizingMaskIntoConstraints = NO;
+    quoteCard.backgroundColor = AgyColor(17, 25, 40);
+    quoteCard.layer.cornerRadius = 11;
+    quoteCard.layer.borderWidth = 1;
+    quoteCard.layer.borderColor = AgyColor(38, 56, 84).CGColor;
+    [self.view addSubview:quoteCard];
+
+    UILabel* quoteLbl = [[UILabel alloc] init];
+    quoteLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    NSString* cleanQuote = self.quotedSnippet.length > 0 ? self.quotedSnippet : @"(Hỏi nhanh ngoài luồng chính)";
+    quoteLbl.text = [NSString stringWithFormat:@"❝ %@", cleanQuote];
+    quoteLbl.textColor = AgyColor(186, 230, 253);
+    quoteLbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    quoteLbl.numberOfLines = 4;
+    [quoteCard addSubview:quoteLbl];
+
+    self.scrollView = [[UIScrollView alloc] init];
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    self.scrollView.alwaysBounceVertical = YES;
+    [self.view addSubview:self.scrollView];
+
+    self.qaStack = [[UIStackView alloc] init];
+    self.qaStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.qaStack.axis = UILayoutConstraintAxisVertical;
+    self.qaStack.spacing = 10;
+    [self.scrollView addSubview:self.qaStack];
+
+    UILabel* hintLbl = [[UILabel alloc] init];
+    hintLbl.text = @"Nhánh hỏi phụ độc lập: câu hỏi ở đây dùng để giải thích hoặc tra cứu nhanh về đoạn trích dẫn mà không làm loãng lịch sử cuộc trò chuyện chính.";
+    hintLbl.textColor = AgyColor(100, 116, 139);
+    hintLbl.font = [UIFont systemFontOfSize:12.5];
+    hintLbl.numberOfLines = 0;
+    [self.qaStack addArrangedSubview:hintLbl];
+
+    UIView* inputBar = [[UIView alloc] init];
+    inputBar.translatesAutoresizingMaskIntoConstraints = NO;
+    inputBar.backgroundColor = AgyColor(14, 19, 30);
+    [self.view addSubview:inputBar];
+
+    self.questionField = [[UITextField alloc] init];
+    self.questionField.translatesAutoresizingMaskIntoConstraints = NO;
+    self.questionField.backgroundColor = AgyColor(20, 27, 42);
+    self.questionField.textColor = [UIColor whiteColor];
+    self.questionField.font = [UIFont systemFontOfSize:14.5];
+    self.questionField.layer.cornerRadius = 18;
+    self.questionField.layer.borderWidth = 1;
+    self.questionField.layer.borderColor = AgyColor(40, 54, 82).CGColor;
+    self.questionField.attributedPlaceholder = [[NSAttributedString alloc]
+        initWithString:@"Đặt câu hỏi phụ về đoạn này..."
+            attributes:@{NSForegroundColorAttributeName: AgyColor(100, 116, 139)}];
+    self.questionField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 36)];
+    self.questionField.leftViewMode = UITextFieldViewModeAlways;
+    self.questionField.returnKeyType = UIReturnKeySend;
+    self.questionField.delegate = self;
+    [inputBar addSubview:self.questionField];
+
+    self.askButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.askButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.askButton setTitle:@"Hỏi" forState:UIControlStateNormal];
+    [self.askButton setTitleColor:AgyColor(6, 18, 28) forState:UIControlStateNormal];
+    self.askButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    self.askButton.backgroundColor = AgyColor(56, 189, 248);
+    self.askButton.layer.cornerRadius = 18;
+    [self.askButton addTarget:self action:@selector(onAskTapped) forControlEvents:UIControlEventTouchUpInside];
+    [inputBar addSubview:self.askButton];
+
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    self.bottomConstraint = [inputBar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [quoteCard.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
+        [quoteCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14],
+        [quoteCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-14],
+
+        [quoteLbl.topAnchor constraintEqualToAnchor:quoteCard.topAnchor constant:9],
+        [quoteLbl.bottomAnchor constraintEqualToAnchor:quoteCard.bottomAnchor constant:-9],
+        [quoteLbl.leadingAnchor constraintEqualToAnchor:quoteCard.leadingAnchor constant:11],
+        [quoteLbl.trailingAnchor constraintEqualToAnchor:quoteCard.trailingAnchor constant:-11],
+
+        [self.scrollView.topAnchor constraintEqualToAnchor:quoteCard.bottomAnchor constant:8],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:inputBar.topAnchor],
+
+        [self.qaStack.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:10],
+        [self.qaStack.leadingAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.leadingAnchor constant:14],
+        [self.qaStack.trailingAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.trailingAnchor constant:-14],
+        [self.qaStack.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-14],
+
+        [inputBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [inputBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        self.bottomConstraint,
+        [inputBar.heightAnchor constraintEqualToConstant:54],
+
+        [self.questionField.leadingAnchor constraintEqualToAnchor:inputBar.leadingAnchor constant:12],
+        [self.questionField.centerYAnchor constraintEqualToAnchor:inputBar.centerYAnchor],
+        [self.questionField.heightAnchor constraintEqualToConstant:38],
+        [self.questionField.trailingAnchor constraintEqualToAnchor:self.askButton.leadingAnchor constant:-8],
+
+        [self.askButton.trailingAnchor constraintEqualToAnchor:inputBar.trailingAnchor constant:-12],
+        [self.askButton.centerYAnchor constraintEqualToAnchor:inputBar.centerYAnchor],
+        [self.askButton.widthAnchor constraintEqualToConstant:58],
+        [self.askButton.heightAnchor constraintEqualToConstant:38],
+    ]];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onKbChanged:)
+                                                 name:UIKeyboardWillChangeFrameNotification
+                                               object:nil];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self.questionField becomeFirstResponder];
+}
+
+- (void)dealloc {
+    if (_cancelToken) _cancelToken->store(true, std::memory_order_release);
+}
+
+- (void)onClose {
+    if (_cancelToken) _cancelToken->store(true, std::memory_order_release);
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)onKbChanged:(NSNotification*)note {
+    CGRect endFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect localEnd = [self.view convertRect:endFrame fromView:nil];
+    CGFloat safeBottom = self.view.safeAreaInsets.bottom;
+    CGFloat overlap = std::max<CGFloat>(0.0, self.view.bounds.size.height - localEnd.origin.y - safeBottom);
+    self.bottomConstraint.constant = -overlap;
+    [self.view layoutIfNeeded];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField*)textField {
+    (void)textField;
+    [self onAskTapped];
+    return NO;
+}
+
+- (UITextView*)appendSideBubble:(NSString*)text isUser:(BOOL)isUser {
+    UIView* box = [[UIView alloc] init];
+    box.backgroundColor = isUser ? AgyColor(30, 41, 59) : AgyColor(16, 22, 35);
+    box.layer.cornerRadius = 12;
+    box.layer.borderWidth = isUser ? 0 : 1;
+    box.layer.borderColor = AgyColor(28, 38, 58).CGColor;
+
+    UITextView* tv = [[UITextView alloc] init];
+    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    tv.scrollEnabled = NO;
+    tv.editable = NO;
+    tv.selectable = YES;
+    tv.backgroundColor = [UIColor clearColor];
+    tv.textColor = isUser ? [UIColor whiteColor] : AgyColor(226, 232, 240);
+    tv.font = [UIFont systemFontOfSize:14.5];
+    tv.textContainerInset = UIEdgeInsetsZero;
+    tv.textContainer.lineFragmentPadding = 0;
+    tv.text = text;
+    [box addSubview:tv];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [tv.topAnchor constraintEqualToAnchor:box.topAnchor constant:10],
+        [tv.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-10],
+        [tv.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:12],
+        [tv.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-12],
+    ]];
+
+    [self.qaStack addArrangedSubview:box];
+    [self.view layoutIfNeeded];
+    CGFloat off = self.scrollView.contentSize.height - self.scrollView.bounds.size.height;
+    if (off > 0) [self.scrollView setContentOffset:CGPointMake(0, off) animated:YES];
+    return tv;
+}
+
+- (void)onAskTapped {
+    if (_busy) return;
+    NSString* q = [self.questionField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (q.length == 0) return;
+
+    AgentConfig cfg = MdConfigWorkspace::Instance().LoadSettings();
+    if (cfg.apiKey.empty()) {
+        [self appendSideBubble:@"⚠️ Chưa nhập API Key trong mục Cài đặt (⚙)." isUser:NO];
+        return;
+    }
+
+    self.questionField.text = @"";
+    _busy = true;
+    self.askButton.enabled = NO;
+    [self appendSideBubble:q isUser:YES];
+    UITextView* ansTv = [self appendSideBubble:@"Đang trả lời câu hỏi phụ..." isUser:NO];
+
+    std::string qStd = ToStd(q);
+    std::string quoteStd = ToStd(self.quotedSnippet ?: @"");
+    std::vector<ChatTurnMessage> mainSnap = _mainContextSnapshot;
+    std::vector<ChatTurnMessage> sideSnap = _sideHistory;
+    auto token = _cancelToken;
+    __weak __typeof__(self) weakSelf = self;
+
+    std::thread([weakSelf, token, cfg, qStd, quoteStd, mainSnap, sideSnap, ansTv]() {
+        std::string sys =
+            "Bạn là Antigravity đang trả lời một Side Question (câu hỏi nhánh phụ độc lập) trên iPhone của chủ máy. "
+            "Hãy giải thích trực diện, ngắn gọn, chính xác bằng Tiếng Việt dựa trên đoạn trích dẫn và ngữ cảnh. "
+            "KHÔNG gọi tool, luôn trả về duy nhất 1 JSON object hợp lệ: {\"type\":\"reply\",\"reply\":\"...\"}.";
+
+        std::string prompt;
+        if (!quoteStd.empty()) {
+            prompt += "ĐOẠN ĐANG ĐƯỢC TRÍCH DẪN:\n\"\"\"\n" + quoteStd + "\n\"\"\"\n\n";
+        }
+        if (!mainSnap.empty()) {
+            prompt += "NGỮ CẢNH GẦN ĐÂY Ở LUỒNG CHÍNH:\n";
+            size_t startIdx = mainSnap.size() > 4 ? (mainSnap.size() - 4) : 0;
+            for (size_t i = startIdx; i < mainSnap.size(); ++i) {
+                prompt += "[" + mainSnap[i].role + "]: " + mainSnap[i].text + "\n";
+            }
+            prompt += "\n";
+        }
+        if (!sideSnap.empty()) {
+            prompt += "CÁC CÂU HỎI PHỤ TRƯỚC ĐÓ:\n";
+            for (const auto& m : sideSnap) {
+                prompt += "[" + m.role + "]: " + m.text + "\n";
+            }
+            prompt += "\n";
+        }
+        prompt += "CÂU HỎI PHỤ HIỆN TẠI: " + qStd + "\nTrả về JSON {\"type\":\"reply\",\"reply\":\"...\"}:";
+
+        std::string url = (cfg.provider == ProviderKind::OpenAICompat)
+                              ? BuildOpenAIEndpointUrl(cfg)
+                              : BuildGeminiEndpointUrl(cfg);
+        std::string bearer = (cfg.provider == ProviderKind::OpenAICompat) ? cfg.apiKey : "";
+        std::string reqBody = (cfg.provider == ProviderKind::OpenAICompat)
+                                  ? BuildOpenAIRequestJson(cfg, sys, prompt, "")
+                                  : BuildGeminiRequestJson(cfg, sys, prompt, "");
+
+        std::string answerText;
+        for (int tries = 0; tries < 2; ++tries) {
+            HttpResult hr = CallLlmHttp(url, bearer, reqBody, *token);
+            if (token->load(std::memory_order_acquire)) return;
+            if (!hr.error.empty() && hr.body.empty()) {
+                answerText = "⚠️ Lỗi mạng: " + hr.error;
+                break;
+            }
+            std::string modelTxt, extErr;
+            if (!ExtractLlmTextFromProviderResponse(cfg.provider, hr.body, modelTxt, extErr)) {
+                answerText = "⚠️ " + extErr;
+                break;
+            }
+            AgentTurnDecision dec;
+            std::string pErr;
+            if (ParseAgentTurnDecision(modelTxt, dec, pErr) && !dec.replyText.empty()) {
+                answerText = dec.replyText;
+                break;
+            }
+        }
+        if (answerText.empty()) {
+            answerText = "⚠️ Phản hồi bị ngắt, vui lòng bấm Hỏi lại.";
+        }
+
+        NSString* nsAns = ToNs(answerText);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s) return;
+            ansTv.text = nsAns;
+            s->_busy = false;
+            s.askButton.enabled = YES;
+            s->_sideHistory.push_back(ChatTurnMessage{"user", qStd});
+            s->_sideHistory.push_back(ChatTurnMessage{"assistant", answerText});
+            [s.view layoutIfNeeded];
+        });
+    }).detach();
+}
+
+@end
+
+// ============================================================================
+// 5. Main Antigravity Conversational Chat Canvas ViewController
 // ============================================================================
 @interface AgyAssistantCardRefs : NSObject
 @property (nonatomic, strong) UIView* cardView;
 @property (nonatomic, strong) UIStackView* stepsStack;
 @property (nonatomic, strong) UIImageView* previewImageView;
-@property (nonatomic, strong) UITextView* replyTextView;
+@property (nonatomic, strong) AgySelectableChatTextView* replyTextView;
+@property (nonatomic, strong) UIView* actionsRow;
 @end
 @implementation AgyAssistantCardRefs
 @end
@@ -846,6 +1225,9 @@ HttpResult CallLlmHttp(
 
 @property (nonatomic, strong) UIView* composerContainer;
 @property (nonatomic, strong) NSLayoutConstraint* composerBottomConstraint;
+@property (nonatomic, strong) UIView* quoteBannerView;
+@property (nonatomic, strong) UILabel* quotePreviewLabel;
+@property (nonatomic, copy) NSString* activeQuotedText;
 @property (nonatomic, strong) UITextView* inputTextView;
 @property (nonatomic, strong) UILabel* inputPlaceholder;
 @property (nonatomic, strong) UIButton* micButton;
@@ -995,13 +1377,71 @@ HttpResult CallLlmHttp(
     topLine.backgroundColor = AgyColor(26, 35, 54);
     [self.composerContainer addSubview:topLine];
 
+    UIStackView* composerVStack = [[UIStackView alloc] init];
+    composerVStack.translatesAutoresizingMaskIntoConstraints = NO;
+    composerVStack.axis = UILayoutConstraintAxisVertical;
+    composerVStack.spacing = 6;
+    [self.composerContainer addSubview:composerVStack];
+
+    // Antigravity @[Quote] attachment banner (hidden until user quotes text)
+    self.quoteBannerView = [[UIView alloc] init];
+    self.quoteBannerView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.quoteBannerView.backgroundColor = AgyColor(17, 26, 42);
+    self.quoteBannerView.layer.cornerRadius = 11;
+    self.quoteBannerView.layer.borderWidth = 1;
+    self.quoteBannerView.layer.borderColor = AgyColor(38, 62, 94).CGColor;
+    self.quoteBannerView.hidden = YES;
+
+    UIView* quoteAccent = [[UIView alloc] init];
+    quoteAccent.translatesAutoresizingMaskIntoConstraints = NO;
+    quoteAccent.backgroundColor = AgyColor(56, 189, 248);
+    quoteAccent.layer.cornerRadius = 1.5;
+    [self.quoteBannerView addSubview:quoteAccent];
+
+    self.quotePreviewLabel = [[UILabel alloc] init];
+    self.quotePreviewLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.quotePreviewLabel.textColor = AgyColor(186, 230, 253);
+    self.quotePreviewLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    self.quotePreviewLabel.numberOfLines = 2;
+    [self.quoteBannerView addSubview:self.quotePreviewLabel];
+
+    UIButton* clearQuoteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    clearQuoteBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [clearQuoteBtn setTitle:@"✕" forState:UIControlStateNormal];
+    [clearQuoteBtn setTitleColor:AgyColor(148, 163, 184) forState:UIControlStateNormal];
+    clearQuoteBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    [clearQuoteBtn addTarget:self action:@selector(clearActiveQuote) forControlEvents:UIControlEventTouchUpInside];
+    [self.quoteBannerView addSubview:clearQuoteBtn];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [quoteAccent.leadingAnchor constraintEqualToAnchor:self.quoteBannerView.leadingAnchor constant:9],
+        [quoteAccent.topAnchor constraintEqualToAnchor:self.quoteBannerView.topAnchor constant:7],
+        [quoteAccent.bottomAnchor constraintEqualToAnchor:self.quoteBannerView.bottomAnchor constant:-7],
+        [quoteAccent.widthAnchor constraintEqualToConstant:3],
+
+        [self.quotePreviewLabel.leadingAnchor constraintEqualToAnchor:quoteAccent.trailingAnchor constant:8],
+        [self.quotePreviewLabel.topAnchor constraintEqualToAnchor:self.quoteBannerView.topAnchor constant:7],
+        [self.quotePreviewLabel.bottomAnchor constraintEqualToAnchor:self.quoteBannerView.bottomAnchor constant:-7],
+        [self.quotePreviewLabel.trailingAnchor constraintEqualToAnchor:clearQuoteBtn.leadingAnchor constant:-6],
+
+        [clearQuoteBtn.trailingAnchor constraintEqualToAnchor:self.quoteBannerView.trailingAnchor constant:-6],
+        [clearQuoteBtn.centerYAnchor constraintEqualToAnchor:self.quoteBannerView.centerYAnchor],
+        [clearQuoteBtn.widthAnchor constraintEqualToConstant:28],
+        [clearQuoteBtn.heightAnchor constraintEqualToConstant:28],
+    ]];
+    [composerVStack addArrangedSubview:self.quoteBannerView];
+
+    UIView* inputRow = [[UIView alloc] init];
+    inputRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [composerVStack addArrangedSubview:inputRow];
+
     UIView* pillBox = [[UIView alloc] init];
     pillBox.translatesAutoresizingMaskIntoConstraints = NO;
     pillBox.backgroundColor = AgyColor(19, 25, 38);
     pillBox.layer.cornerRadius = 20;
     pillBox.layer.borderWidth = 1;
     pillBox.layer.borderColor = AgyColor(38, 52, 79).CGColor;
-    [self.composerContainer addSubview:pillBox];
+    [inputRow addSubview:pillBox];
 
     self.inputTextView = [[UITextView alloc] init];
     self.inputTextView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1027,7 +1467,7 @@ HttpResult CallLlmHttp(
     self.micButton.backgroundColor = AgyColor(28, 37, 56);
     self.micButton.layer.cornerRadius = 18;
     [self.micButton addTarget:self action:@selector(onMicTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.composerContainer addSubview:self.micButton];
+    [inputRow addSubview:self.micButton];
 
     self.sendStopButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.sendStopButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1037,7 +1477,7 @@ HttpResult CallLlmHttp(
     self.sendStopButton.backgroundColor = AgyColor(56, 189, 248);
     self.sendStopButton.layer.cornerRadius = 18;
     [self.sendStopButton addTarget:self action:@selector(onSendOrStopTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.composerContainer addSubview:self.sendStopButton];
+    [inputRow addSubview:self.sendStopButton];
 
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
     self.composerBottomConstraint = [self.composerContainer.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
@@ -1052,18 +1492,23 @@ HttpResult CallLlmHttp(
         [topLine.trailingAnchor constraintEqualToAnchor:self.composerContainer.trailingAnchor],
         [topLine.heightAnchor constraintEqualToConstant:1],
 
-        [self.micButton.leadingAnchor constraintEqualToAnchor:self.composerContainer.leadingAnchor constant:12],
-        [self.micButton.bottomAnchor constraintEqualToAnchor:self.composerContainer.bottomAnchor constant:-10],
+        [composerVStack.topAnchor constraintEqualToAnchor:self.composerContainer.topAnchor constant:8],
+        [composerVStack.bottomAnchor constraintEqualToAnchor:self.composerContainer.bottomAnchor constant:-9],
+        [composerVStack.leadingAnchor constraintEqualToAnchor:self.composerContainer.leadingAnchor constant:12],
+        [composerVStack.trailingAnchor constraintEqualToAnchor:self.composerContainer.trailingAnchor constant:-12],
+
+        [self.micButton.leadingAnchor constraintEqualToAnchor:inputRow.leadingAnchor],
+        [self.micButton.bottomAnchor constraintEqualToAnchor:inputRow.bottomAnchor constant:-2],
         [self.micButton.widthAnchor constraintEqualToConstant:36],
         [self.micButton.heightAnchor constraintEqualToConstant:36],
 
-        [self.sendStopButton.trailingAnchor constraintEqualToAnchor:self.composerContainer.trailingAnchor constant:-12],
-        [self.sendStopButton.bottomAnchor constraintEqualToAnchor:self.composerContainer.bottomAnchor constant:-10],
+        [self.sendStopButton.trailingAnchor constraintEqualToAnchor:inputRow.trailingAnchor],
+        [self.sendStopButton.bottomAnchor constraintEqualToAnchor:inputRow.bottomAnchor constant:-2],
         [self.sendStopButton.widthAnchor constraintEqualToConstant:36],
         [self.sendStopButton.heightAnchor constraintEqualToConstant:36],
 
-        [pillBox.topAnchor constraintEqualToAnchor:self.composerContainer.topAnchor constant:9],
-        [pillBox.bottomAnchor constraintEqualToAnchor:self.composerContainer.bottomAnchor constant:-9],
+        [pillBox.topAnchor constraintEqualToAnchor:inputRow.topAnchor],
+        [pillBox.bottomAnchor constraintEqualToAnchor:inputRow.bottomAnchor],
         [pillBox.leadingAnchor constraintEqualToAnchor:self.micButton.trailingAnchor constant:8],
         [pillBox.trailingAnchor constraintEqualToAnchor:self.sendStopButton.leadingAnchor constant:-8],
         [pillBox.heightAnchor constraintGreaterThanOrEqualToConstant:40],
@@ -1078,6 +1523,37 @@ HttpResult CallLlmHttp(
         [self.inputPlaceholder.leadingAnchor constraintEqualToAnchor:pillBox.leadingAnchor constant:14],
         [self.inputPlaceholder.centerYAnchor constraintEqualToAnchor:pillBox.centerYAnchor],
     ]];
+}
+
+- (void)attachQuoteToComposer:(NSString*)rawSnippet {
+    NSString* clean = [rawSnippet stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (clean.length == 0) return;
+    if (clean.length > 600) {
+        clean = [[clean substringToIndex:600] stringByAppendingString:@"..."];
+    }
+    self.activeQuotedText = clean;
+    NSString* singleLine = [[clean componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
+    self.quotePreviewLabel.text = [NSString stringWithFormat:@"@[Quote]: %@", singleLine];
+    self.quoteBannerView.hidden = NO;
+    [self.inputTextView becomeFirstResponder];
+}
+
+- (void)clearActiveQuote {
+    self.activeQuotedText = nil;
+    self.quotePreviewLabel.text = @"";
+    self.quoteBannerView.hidden = YES;
+}
+
+- (void)openSideQuestionWithSnippet:(NSString*)rawSnippet {
+    [self.view endEditing:YES];
+    NSString* clean = [rawSnippet stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    AgySideQuestionViewController* sideVc = [[AgySideQuestionViewController alloc] init];
+    sideVc.quotedSnippet = clean;
+    [sideVc setMainContext:_conversation];
+    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:sideVc];
+    nav.navigationBar.barStyle = UIBarStyleBlack;
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)buildChatTimeline {
@@ -1221,6 +1697,7 @@ HttpResult CallLlmHttp(
         _abortFlag.store(true, std::memory_order_release);
     }
     VoiceAndAudioEngine::Instance().StopSpeaking();
+    [self clearActiveQuote];
     _conversation.clear();
     for (UIView* sub in [self.messagesStack.arrangedSubviews copy]) {
         [self.messagesStack removeArrangedSubview:sub];
@@ -1239,7 +1716,41 @@ HttpResult CallLlmHttp(
 #pragma mark - Keyboard & Input Handling
 
 - (void)textViewDidChange:(UITextView*)textView {
-    self.inputPlaceholder.hidden = (textView.text.length > 0);
+    if (textView == self.inputTextView) {
+        self.inputPlaceholder.hidden = (textView.text.length > 0);
+    }
+}
+
+- (UIMenu*)textView:(UITextView*)textView
+    editMenuForTextInRange:(NSRange)range
+          suggestedActions:(NSArray<UIMenuElement*>*)suggestedActions API_AVAILABLE(ios(16.0)) {
+    if ([textView isKindOfClass:[AgySelectableChatTextView class]] &&
+        range.location != NSNotFound && range.length > 0 &&
+        NSMaxRange(range) <= textView.text.length) {
+        NSString* sel = [[textView.text substringWithRange:range]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (sel.length > 0) {
+            AgySelectableChatTextView* chatTv = (AgySelectableChatTextView*)textView;
+            UIAction* quoteAct = [UIAction actionWithTitle:@"❝ Quote"
+                                                     image:nil
+                                                identifier:nil
+                                                   handler:^(__unused UIAction* action) {
+                if (chatTv.onQuoteSelection) chatTv.onQuoteSelection(sel);
+            }];
+            UIAction* sideAct = [UIAction actionWithTitle:@"💬 Side Question"
+                                                    image:nil
+                                               identifier:nil
+                                                  handler:^(__unused UIAction* action) {
+                if (chatTv.onSideQuestionSelection) chatTv.onSideQuestionSelection(sel);
+            }];
+            NSMutableArray<UIMenuElement*>* merged = [NSMutableArray arrayWithObjects:quoteAct, sideAct, nil];
+            if (suggestedActions != nil) {
+                [merged addObjectsFromArray:suggestedActions];
+            }
+            return [UIMenu menuWithChildren:merged];
+        }
+    }
+    return [UIMenu menuWithChildren:(suggestedActions ?: @[])];
 }
 
 - (void)onKeyboardFrameWillChange:(NSNotification*)note {
@@ -1355,7 +1866,16 @@ HttpResult CallLlmHttp(
     }
 }
 
-- (void)appendUserBubble:(NSString*)text {
+- (void)flashButtonCopied:(UIButton*)btn originalTitle:(NSString*)origTitle {
+    [btn setTitle:@"✓ Đã chép" forState:UIControlStateNormal];
+    [btn setTitleColor:AgyColor(52, 211, 153) forState:UIControlStateNormal];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [btn setTitle:origTitle forState:UIControlStateNormal];
+        [btn setTitleColor:AgyColor(148, 163, 184) forState:UIControlStateNormal];
+    });
+}
+
+- (void)appendUserBubble:(NSString*)text quotedText:(NSString*)quotedText {
     if (self.welcomeHeroView != nil) {
         [self.messagesStack removeArrangedSubview:self.welcomeHeroView];
         [self.welcomeHeroView removeFromSuperview];
@@ -1363,30 +1883,107 @@ HttpResult CallLlmHttp(
     }
 
     UIView* row = [[UIView alloc] init];
+
     UIView* bubble = [[UIView alloc] init];
     bubble.translatesAutoresizingMaskIntoConstraints = NO;
     bubble.backgroundColor = AgyColor(30, 41, 59);
     bubble.layer.cornerRadius = 16;
     [row addSubview:bubble];
 
-    UILabel* lbl = [[UILabel alloc] init];
-    lbl.translatesAutoresizingMaskIntoConstraints = NO;
-    lbl.text = text;
-    lbl.textColor = [UIColor whiteColor];
-    lbl.font = [UIFont systemFontOfSize:15];
-    lbl.numberOfLines = 0;
-    [bubble addSubview:lbl];
+    UIStackView* bStack = [[UIStackView alloc] init];
+    bStack.translatesAutoresizingMaskIntoConstraints = NO;
+    bStack.axis = UILayoutConstraintAxisVertical;
+    bStack.spacing = 6;
+    [bubble addSubview:bStack];
+
+    if (quotedText.length > 0) {
+        UIView* qBox = [[UIView alloc] init];
+        qBox.backgroundColor = AgyColor(19, 28, 44);
+        qBox.layer.cornerRadius = 8;
+        qBox.layer.borderWidth = 1;
+        qBox.layer.borderColor = AgyColor(45, 68, 102).CGColor;
+
+        UILabel* qLbl = [[UILabel alloc] init];
+        qLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        qLbl.text = [NSString stringWithFormat:@"❝ %@", quotedText];
+        qLbl.textColor = AgyColor(186, 230, 253);
+        qLbl.font = [UIFont systemFontOfSize:12.5];
+        qLbl.numberOfLines = 3;
+        [qBox addSubview:qLbl];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [qLbl.topAnchor constraintEqualToAnchor:qBox.topAnchor constant:6],
+            [qLbl.bottomAnchor constraintEqualToAnchor:qBox.bottomAnchor constant:-6],
+            [qLbl.leadingAnchor constraintEqualToAnchor:qBox.leadingAnchor constant:9],
+            [qLbl.trailingAnchor constraintEqualToAnchor:qBox.trailingAnchor constant:-9],
+        ]];
+        [bStack addArrangedSubview:qBox];
+    }
+
+    __weak __typeof__(self) weakSelf = self;
+    AgySelectableChatTextView* tv = [[AgySelectableChatTextView alloc] init];
+    tv.scrollEnabled = NO;
+    tv.editable = NO;
+    tv.selectable = YES;
+    tv.delegate = self;
+    tv.backgroundColor = [UIColor clearColor];
+    tv.textColor = [UIColor whiteColor];
+    tv.font = [UIFont systemFontOfSize:15];
+    tv.textContainerInset = UIEdgeInsetsZero;
+    tv.textContainer.lineFragmentPadding = 0;
+    tv.text = text;
+    tv.onQuoteSelection = ^(NSString* sel) {
+        [weakSelf attachQuoteToComposer:sel];
+    };
+    tv.onSideQuestionSelection = ^(NSString* sel) {
+        [weakSelf openSideQuestionWithSnippet:sel];
+    };
+    [bStack addArrangedSubview:tv];
+
+    UIStackView* userActions = [[UIStackView alloc] init];
+    userActions.translatesAutoresizingMaskIntoConstraints = NO;
+    userActions.axis = UILayoutConstraintAxisHorizontal;
+    userActions.spacing = 6;
+    [row addSubview:userActions];
+
+    NSString* promptCopy = [text copy];
+    __weak AgySelectableChatTextView* weakTv = tv;
+
+    AgyActionButton* copyBtn = [AgyActionButton buttonWithTitle:@"📋 Sao chép" handler:^(AgyActionButton* sender) {
+        NSString* target = [weakTv selectedOrFullText];
+        if (target.length == 0) target = promptCopy;
+        [UIPasteboard generalPasteboard].string = target;
+        [weakSelf flashButtonCopied:sender originalTitle:@"📋 Sao chép"];
+    }];
+    AgyActionButton* quoteBtn = [AgyActionButton buttonWithTitle:@"❝ Quote" handler:^(__unused AgyActionButton* sender) {
+        NSString* target = [weakTv selectedOrFullText];
+        [weakSelf attachQuoteToComposer:(target.length > 0 ? target : promptCopy)];
+    }];
+    AgyActionButton* reuseBtn = [AgyActionButton buttonWithTitle:@"✎ Sửa lại" handler:^(__unused AgyActionButton* sender) {
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.inputTextView.text = promptCopy;
+        s.inputPlaceholder.hidden = (promptCopy.length > 0);
+        [s.inputTextView becomeFirstResponder];
+    }];
+
+    [userActions addArrangedSubview:copyBtn];
+    [userActions addArrangedSubview:quoteBtn];
+    [userActions addArrangedSubview:reuseBtn];
 
     [NSLayoutConstraint activateConstraints:@[
         [bubble.topAnchor constraintEqualToAnchor:row.topAnchor],
-        [bubble.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
         [bubble.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
-        [bubble.leadingAnchor constraintGreaterThanOrEqualToAnchor:row.leadingAnchor constant:48],
+        [bubble.leadingAnchor constraintGreaterThanOrEqualToAnchor:row.leadingAnchor constant:44],
 
-        [lbl.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:10],
-        [lbl.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-10],
-        [lbl.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:14],
-        [lbl.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-14],
+        [bStack.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:10],
+        [bStack.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-10],
+        [bStack.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:14],
+        [bStack.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-14],
+
+        [userActions.topAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:5],
+        [userActions.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
+        [userActions.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
     ]];
 
     [self.messagesStack addArrangedSubview:row];
@@ -1445,17 +2042,63 @@ HttpResult CallLlmHttp(
     [imgView.heightAnchor constraintEqualToConstant:190].active = YES;
     [inner addArrangedSubview:imgView];
 
-    UITextView* tv = [[UITextView alloc] init];
+    __weak __typeof__(self) weakSelf = self;
+    AgySelectableChatTextView* tv = [[AgySelectableChatTextView alloc] init];
     tv.scrollEnabled = NO;
     tv.editable = NO;
     tv.selectable = YES;
+    tv.delegate = self;
     tv.backgroundColor = [UIColor clearColor];
     tv.textColor = AgyColor(226, 232, 240);
     tv.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
     tv.textContainerInset = UIEdgeInsetsZero;
     tv.textContainer.lineFragmentPadding = 0;
     tv.text = @"Đang suy nghĩ...";
+    tv.onQuoteSelection = ^(NSString* sel) {
+        [weakSelf attachQuoteToComposer:sel];
+    };
+    tv.onSideQuestionSelection = ^(NSString* sel) {
+        [weakSelf openSideQuestionWithSnippet:sel];
+    };
     [inner addArrangedSubview:tv];
+
+    UIView* actionsWrap = [[UIView alloc] init];
+    actionsWrap.hidden = YES;
+
+    UIStackView* actRow = [[UIStackView alloc] init];
+    actRow.translatesAutoresizingMaskIntoConstraints = NO;
+    actRow.axis = UILayoutConstraintAxisHorizontal;
+    actRow.spacing = 6;
+    [actionsWrap addSubview:actRow];
+
+    __weak AgySelectableChatTextView* weakTv = tv;
+    AgyActionButton* copyReplyBtn = [AgyActionButton buttonWithTitle:@"📋 Sao chép" handler:^(AgyActionButton* sender) {
+        NSString* target = [weakTv selectedOrFullText];
+        if (target.length > 0) {
+            [UIPasteboard generalPasteboard].string = target;
+            [weakSelf flashButtonCopied:sender originalTitle:@"📋 Sao chép"];
+        }
+    }];
+    AgyActionButton* quoteReplyBtn = [AgyActionButton buttonWithTitle:@"❝ Quote" handler:^(__unused AgyActionButton* sender) {
+        NSString* target = [weakTv selectedOrFullText];
+        if (target.length > 0) [weakSelf attachQuoteToComposer:target];
+    }];
+    AgyActionButton* sideQBtn = [AgyActionButton buttonWithTitle:@"💬 Side Question" handler:^(__unused AgyActionButton* sender) {
+        NSString* target = [weakTv selectedOrFullText];
+        [weakSelf openSideQuestionWithSnippet:target];
+    }];
+
+    [actRow addArrangedSubview:copyReplyBtn];
+    [actRow addArrangedSubview:quoteReplyBtn];
+    [actRow addArrangedSubview:sideQBtn];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [actRow.topAnchor constraintEqualToAnchor:actionsWrap.topAnchor constant:2],
+        [actRow.bottomAnchor constraintEqualToAnchor:actionsWrap.bottomAnchor],
+        [actRow.leadingAnchor constraintEqualToAnchor:actionsWrap.leadingAnchor],
+        [actRow.trailingAnchor constraintLessThanOrEqualToAnchor:actionsWrap.trailingAnchor],
+    ]];
+    [inner addArrangedSubview:actionsWrap];
 
     [self.messagesStack addArrangedSubview:card];
     [self scrollToBottomAnimated:YES];
@@ -1464,6 +2107,7 @@ HttpResult CallLlmHttp(
     refs.stepsStack = stepsStack;
     refs.previewImageView = imgView;
     refs.replyTextView = tv;
+    refs.actionsRow = actionsWrap;
     return refs;
 }
 
@@ -1509,11 +2153,17 @@ HttpResult CallLlmHttp(
     VoiceAndAudioEngine::Instance().StopSpeaking();
     VoiceAndAudioEngine::Instance().StartBackgroundKeepAlive();
 
-    [self appendUserBubble:userNs];
+    NSString* attachedQuote = [self.activeQuotedText copy];
+    [self clearActiveQuote];
+
+    [self appendUserBubble:userNs quotedText:attachedQuote];
     AgyAssistantCardRefs* cardRefs = [self appendAssistantCard];
     [self setRunningUiState:YES];
 
     std::string userMsg = ToStd(userNs);
+    if (attachedQuote.length > 0) {
+        userMsg = "[Trích dẫn @[Quote]]:\n\"\"\"\n" + ToStd(attachedQuote) + "\n\"\"\"\n\n" + userMsg;
+    }
     std::vector<ChatTurnMessage> historySnapshot = _conversation;
     CustomMdContext mdCtx = MdConfigWorkspace::Instance().BuildActivePromptContext();
     _abortFlag.store(false, std::memory_order_release);
@@ -1558,7 +2208,22 @@ HttpResult CallLlmHttp(
                                       ? BuildOpenAIRequestJson(cfg, sysPrompt, stepPrompt, latestJpegB64)
                                       : BuildGeminiRequestJson(cfg, sysPrompt, stepPrompt, latestJpegB64);
 
-            HttpResult httpRes = CallLlmHttp(url, bearer, reqBody, self->_abortFlag);
+            HttpResult httpRes;
+            std::string modelText, extractErr;
+            AgentTurnDecision decision;
+            std::string parseErr;
+            bool turnParsedOk = false;
+
+            for (int genTry = 0; genTry < 2; ++genTry) {
+                httpRes = CallLlmHttp(url, bearer, reqBody, self->_abortFlag);
+                if (self->_abortFlag.load(std::memory_order_acquire)) break;
+                if (!httpRes.error.empty() && httpRes.body.empty()) break;
+                if (!ExtractLlmTextFromProviderResponse(cfg.provider, httpRes.body, modelText, extractErr)) break;
+                if (ParseAgentTurnDecision(modelText, decision, parseErr)) {
+                    turnParsedOk = true;
+                    break;
+                }
+            }
             latestJpegB64.clear(); // Only attach screenshot to the immediate turn following its capture
 
             if (self->_abortFlag.load(std::memory_order_acquire)) {
@@ -1571,15 +2236,12 @@ HttpResult CallLlmHttp(
                 break;
             }
 
-            std::string modelText, extractErr;
-            if (!ExtractLlmTextFromProviderResponse(cfg.provider, httpRes.body, modelText, extractErr)) {
+            if (!extractErr.empty() && !turnParsedOk && modelText.empty()) {
                 finalAnswer = "⚠️ " + extractErr;
                 break;
             }
 
-            AgentTurnDecision decision;
-            std::string parseErr;
-            if (!ParseAgentTurnDecision(modelText, decision, parseErr)) {
+            if (!turnParsedOk) {
                 observations.push_back(ToolObservation{step, "format_error", "", "JSON không hợp lệ: " + parseErr, ""});
                 continue;
             }
@@ -1638,6 +2300,7 @@ HttpResult CallLlmHttp(
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             cardRefs.replyTextView.text = nsFinal;
+            cardRefs.actionsRow.hidden = NO;
             [s setRunningUiState:NO];
             [s refreshHeaderState];
             [s scrollToBottomAnimated:YES];
