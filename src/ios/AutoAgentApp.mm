@@ -56,7 +56,7 @@ HttpResult CallLlmHttp(
 
         NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                       timeoutInterval:45.0];
+                                                       timeoutInterval:120.0];
         req.HTTPMethod = @"POST";
         [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         if (!bearerToken.empty()) {
@@ -643,6 +643,13 @@ HttpResult CallLlmHttp(
     [modelChips2 addArrangedSubview:[self makeModelChip:@"gemini-4-hydrogen"]];
     [stack addArrangedSubview:modelChips2];
 
+    UILabel* keyHint = [[UILabel alloc] init];
+    keyHint.text = @"💡 Key AQ.* (Cloud Billing/$300 Trial): chạy gemini-4-carbon / argon / neon.\n💡 Key AIza* (AI Studio miễn phí): chọn gemini-4-hydrogen.";
+    keyHint.textColor = AgyColor(148, 163, 184);
+    keyHint.font = [UIFont systemFontOfSize:11.5];
+    keyHint.numberOfLines = 0;
+    [stack addArrangedSubview:keyHint];
+
     self.baseUrlField = [self makeInput:@"Base URL" secure:NO];
     self.baseUrlField.text = ToNs(cfg.baseUrl);
     [stack addArrangedSubview:self.baseUrlField];
@@ -752,6 +759,11 @@ HttpResult CallLlmHttp(
     NSString* clip = [[UIPasteboard generalPasteboard].string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (clip.length > 0) {
         self.apiKeyField.text = clip;
+        if ([clip hasPrefix:@"AIza"] && [self.modelField.text isEqualToString:@"gemini-4-carbon"]) {
+            self.modelField.text = @"gemini-4-hydrogen";
+        } else if ([clip hasPrefix:@"AQ."]) {
+            self.modelField.text = @"gemini-4-carbon";
+        }
     }
 }
 
@@ -899,7 +911,9 @@ HttpResult CallLlmHttp(
     brand.translatesAutoresizingMaskIntoConstraints = NO;
     brand.text = @"✦ Antigravity";
     brand.textColor = [UIColor whiteColor];
-    brand.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    brand.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+    [brand setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [brand setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [header addSubview:brand];
 
     self.modelPillBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -908,14 +922,17 @@ HttpResult CallLlmHttp(
     self.modelPillBtn.layer.cornerRadius = 11;
     [self.modelPillBtn setTitleColor:AgyColor(125, 211, 252) forState:UIControlStateNormal];
     self.modelPillBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
-    self.modelPillBtn.contentEdgeInsets = UIEdgeInsetsMake(4, 9, 4, 9);
+    self.modelPillBtn.titleLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.modelPillBtn.contentEdgeInsets = UIEdgeInsetsMake(4, 7, 4, 7);
+    [self.modelPillBtn setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     [self.modelPillBtn addTarget:self action:@selector(openSettingsSheet) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:self.modelPillBtn];
 
     UIStackView* rightBtns = [[UIStackView alloc] init];
     rightBtns.translatesAutoresizingMaskIntoConstraints = NO;
     rightBtns.axis = UILayoutConstraintAxisHorizontal;
-    rightBtns.spacing = 6;
+    rightBtns.spacing = 4;
+    [rightBtns setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
     UIButton* mdBtn = [self makeTopPillButton:@"📄 .md" action:@selector(openMdStudio)];
     self.ttsToggleBtn = [self makeTopPillButton:@"🔊" action:@selector(toggleVoiceReply)];
@@ -940,14 +957,15 @@ HttpResult CallLlmHttp(
         [border.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
         [border.heightAnchor constraintEqualToConstant:1],
 
-        [brand.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:14],
+        [brand.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:10],
         [brand.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
 
-        [self.modelPillBtn.leadingAnchor constraintEqualToAnchor:brand.trailingAnchor constant:8],
+        [self.modelPillBtn.leadingAnchor constraintEqualToAnchor:brand.trailingAnchor constant:6],
         [self.modelPillBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [self.modelPillBtn.widthAnchor constraintLessThanOrEqualToConstant:92],
         [self.modelPillBtn.trailingAnchor constraintLessThanOrEqualToAnchor:rightBtns.leadingAnchor constant:-6],
 
-        [rightBtns.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-12],
+        [rightBtns.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-10],
         [rightBtns.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
     ]];
 }
@@ -956,10 +974,12 @@ HttpResult CallLlmHttp(
     UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:AgyColor(226, 232, 240) forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     b.backgroundColor = AgyColor(22, 30, 46);
     b.layer.cornerRadius = 9;
-    b.contentEdgeInsets = UIEdgeInsetsMake(6, 9, 6, 9);
+    b.contentEdgeInsets = UIEdgeInsetsMake(6, 7, 6, 7);
+    [b setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
@@ -1150,9 +1170,14 @@ HttpResult CallLlmHttp(
 
 - (void)refreshHeaderState {
     AgentConfig cfg = MdConfigWorkspace::Instance().LoadSettings();
-    NSString* modelText = cfg.apiKey.empty()
-                              ? @"⚠ Nhập API Key"
-                              : ToNs(cfg.model);
+    NSString* modelText = @"⚠ Nhập Key";
+    if (!cfg.apiKey.empty()) {
+        std::string badge = cfg.model;
+        if (badge.rfind("gemini-", 0) == 0 && badge.size() > 7) {
+            badge = badge.substr(7);
+        }
+        modelText = ToNs(badge);
+    }
     [self.modelPillBtn setTitle:modelText forState:UIControlStateNormal];
     [self.ttsToggleBtn setTitle:(cfg.voiceReplyEnabled ? @"🔊" : @"🔇") forState:UIControlStateNormal];
 }
