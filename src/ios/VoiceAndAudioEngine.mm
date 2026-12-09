@@ -192,9 +192,9 @@ NSData* BuildSilentOneSecondWavData() {
 
     [inputNode removeTapOnBus:0];
     AVAudioFormat* recordingFormat = [inputNode outputFormatForBus:0];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [inputNode installTapOnBus:0 bufferSize:1024 format:recordingFormat block:^(AVAudioPCMBuffer* buffer, __unused AVAudioTime* when) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf && strongSelf.recognitionRequest) {
             [strongSelf.recognitionRequest appendAudioPCMBuffer:buffer];
         }
@@ -214,7 +214,7 @@ NSData* BuildSilentOneSecondWavData() {
     self.listening = YES;
     self.recognitionTask = [self.speechRecognizer recognitionTaskWithRequest:self.recognitionRequest
                                                                resultHandler:^(SFSpeechRecognitionResult* result, NSError* error) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (result != nil) {

@@ -461,7 +461,7 @@ HttpResult CallLlmHttp(
     AgyMdEditorViewController* ed = [[AgyMdEditorViewController alloc] init];
     ed.folderKey = folder;
     ed.fileName = fname;
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     ed.onSavedBlock = ^{
         [weakSelf reloadMdList];
     };
@@ -838,8 +838,8 @@ HttpResult CallLlmHttp(
 
 @implementation AgyChatViewController {
     std::vector<ChatTurnMessage> _conversation;
-    std::atomic<bool> _agentRunning{false};
-    std::atomic<bool> _abortFlag{false};
+    std::atomic<bool> _agentRunning;
+    std::atomic<bool> _abortFlag;
     std::thread _agentThread;
 }
 
@@ -849,15 +849,18 @@ HttpResult CallLlmHttp(
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    _agentRunning.store(false, std::memory_order_relaxed);
+    _abortFlag.store(false, std::memory_order_relaxed);
     self.view.backgroundColor = AgyColor(9, 11, 16);
 
     MdConfigWorkspace::Instance().EnsureInitialized();
     ApplyJetsamImmunity(getpid());
 
-    // Arm physical Volume-Down emergency stop for screen automation turns
-    HidInjector::Instance().StartVolumeDownKillSwitch([this]() {
-        if (_agentRunning.load(std::memory_order_acquire)) {
-            _abortFlag.store(true, std::memory_order_release);
+    __weak __typeof__(self) weakOwner = self;
+    HidInjector::Instance().StartVolumeDownKillSwitch([weakOwner]() {
+        __strong __typeof__(weakOwner) strongOwner = weakOwner;
+        if (strongOwner && strongOwner->_agentRunning.load(std::memory_order_acquire)) {
+            strongOwner->_abortFlag.store(true, std::memory_order_release);
             HidInjector::Instance().ResetAll();
         }
     });
@@ -1160,7 +1163,7 @@ HttpResult CallLlmHttp(
 - (void)openSettingsSheet {
     [self.view endEditing:YES];
     AgySettingsViewController* vc = [[AgySettingsViewController alloc] init];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     vc.onConfigSaved = ^{
         [weakSelf refreshHeaderState];
     };
@@ -1242,16 +1245,16 @@ HttpResult CallLlmHttp(
     self.inputPlaceholder.hidden = YES;
     self.inputTextView.text = @"Đang nghe Tiếng Việt...";
 
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     VoiceAndAudioEngine::Instance().StartListeningVietnamese(
         [weakSelf](const std::string& partial) {
-            __strong typeof(weakSelf) s = weakSelf;
+            __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s.inputTextView.text = ToNs(partial);
             s.inputPlaceholder.hidden = (s.inputTextView.text.length > 0);
         },
         [weakSelf](const std::string& finalText) {
-            __strong typeof(weakSelf) s = weakSelf;
+            __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s.micButton.backgroundColor = AgyColor(28, 37, 56);
             NSString* nsFinal = [ToNs(finalText) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -1262,7 +1265,7 @@ HttpResult CallLlmHttp(
             }
         },
         [weakSelf](const std::string& errText) {
-            __strong typeof(weakSelf) s = weakSelf;
+            __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s.micButton.backgroundColor = AgyColor(28, 37, 56);
             s.inputTextView.text = @"";
@@ -1483,8 +1486,8 @@ HttpResult CallLlmHttp(
     CustomMdContext mdCtx = MdConfigWorkspace::Instance().BuildActivePromptContext();
     _abortFlag.store(false, std::memory_order_release);
 
-    __weak typeof(self) weakSelf = self;
-    _agentThread = std::thread([this, weakSelf, cfg, mdCtx, historySnapshot, userMsg, cardRefs, spokenInput]() {
+    __weak __typeof__(self) weakSelf = self;
+    _agentThread = std::thread([self, weakSelf, cfg, mdCtx, historySnapshot, userMsg, cardRefs, spokenInput]() {
         struct TurnCleanup {
             AgyChatViewController* owner;
             ~TurnCleanup() {
@@ -1492,7 +1495,7 @@ HttpResult CallLlmHttp(
                 VoiceAndAudioEngine::Instance().StopBackgroundKeepAlive();
                 owner->_agentRunning.store(false, std::memory_order_release);
             }
-        } cleanup{this};
+        } cleanup{self};
 
         const std::string sysPrompt = BuildChatAgentSystemPrompt(mdCtx);
         std::vector<ToolObservation> observations;
@@ -1501,7 +1504,7 @@ HttpResult CallLlmHttp(
         std::string finalAnswer;
 
         for (int step = 1; step <= cfg.maxSteps; ++step) {
-            if (_abortFlag.load(std::memory_order_acquire)) {
+            if (self->_abortFlag.load(std::memory_order_acquire)) {
                 finalAnswer = "⏹ Đã dừng thực thi theo yêu cầu của bạn.";
                 break;
             }
@@ -1523,10 +1526,10 @@ HttpResult CallLlmHttp(
                                       ? BuildOpenAIRequestJson(cfg, sysPrompt, stepPrompt, latestJpegB64)
                                       : BuildGeminiRequestJson(cfg, sysPrompt, stepPrompt, latestJpegB64);
 
-            HttpResult httpRes = CallLlmHttp(url, bearer, reqBody, _abortFlag);
+            HttpResult httpRes = CallLlmHttp(url, bearer, reqBody, self->_abortFlag);
             latestJpegB64.clear(); // Only attach screenshot to the immediate turn following its capture
 
-            if (_abortFlag.load(std::memory_order_acquire)) {
+            if (self->_abortFlag.load(std::memory_order_acquire)) {
                 finalAnswer = "⏹ Đã dừng thực thi.";
                 break;
             }
@@ -1559,7 +1562,7 @@ HttpResult CallLlmHttp(
 
             NSString* pillText = ToNs("⚡ " + decision.statusLabel + "  [" + decision.toolName + "]");
             dispatch_async(dispatch_get_main_queue(), ^{
-                __strong typeof(weakSelf) s = weakSelf;
+                __strong __typeof__(weakSelf) s = weakSelf;
                 if (s) {
                     [s addToolPill:pillText toCard:cardRefs];
                     cardRefs.replyTextView.text = @"Đang thực thi trên thiết bị...";
@@ -1570,7 +1573,7 @@ HttpResult CallLlmHttp(
                 decision.toolName,
                 decision.toolArgs,
                 cfg,
-                _abortFlag);
+                self->_abortFlag);
 
             if (!toolOut.attachedBase64Jpeg.empty()) {
                 latestJpegB64 = toolOut.attachedBase64Jpeg;
@@ -1600,7 +1603,7 @@ HttpResult CallLlmHttp(
 
         NSString* nsFinal = ToNs(finalAnswer);
         dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) s = weakSelf;
+            __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             cardRefs.replyTextView.text = nsFinal;
             [s setRunningUiState:NO];
