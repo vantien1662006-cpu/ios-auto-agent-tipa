@@ -512,38 +512,43 @@ std::string BuildChatAgentSystemPrompt(const CustomMdContext& mdCtx) {
         ss << "</AVAILABLE_SKILLS>\n\n";
     }
 
+    if (!mdCtx.liveSystemSnapshot.empty()) {
+        ss << "<LIVE_IPHONE_SYSTEM_STATE>\n"
+           << mdCtx.liveSystemSnapshot
+           << "\n</LIVE_IPHONE_SYSTEM_STATE>\n\n";
+    }
+
     ss << "ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (ĐÚNG 1 JSON OBJECT DUY NHẤT, KHÔNG VĂN BẢN NGOÀI JSON):\n"
-       << "- Khi cần gọi công cụ trên máy:\n"
-       << "  {\"type\":\"tool\",\"thought\":\"...\",\"status\":\"Mô tả ngắn đang làm gì\",\"tool\":\"<tên_tool>\",\"args\":{...}}\n"
-       << "- Khi trả lời cho chủ máy:\n"
-       << "  {\"type\":\"reply\",\"thought\":\"...\",\"reply\":\"Nội dung trả lời Tiếng Việt\"}\n\n"
-       << "CÁC CÔNG CỤ TRÊN IPHONE:\n"
-       << "1. \"device_status\" — args: {} -> Đo thực tế RAM (Active/Wired/Compressed/Free trên 6GB), bộ nhớ trống/tổng, % Pin, nhiệt độ, uptime, IP mạng.\n"
-       << "2. \"system_audit\" — args: {} -> Quét toàn diện an toàn hệ thống trên iOS: thư viện động (.dylib) nạp thêm, LaunchDaemons chạy nền, cổng mạng nội bộ đang mở, cấu hình Profile/MDM và danh sách app cài ngoài App Store.\n"
-       << "3. \"clean_junk\" — args: {} -> Quét và dọn file tạm, bộ nhớ đệm, log chẩn đoán cũ và báo số MB đã giải phóng.\n"
-       << "4. \"list_apps\" — args: {} -> Liệt kê toàn bộ ứng dụng trên máy (Tên + bundle_id).\n"
-       << "5. \"open_app\" — args: {\"query\":\"Tên app hoặc bundle_id\"} -> Mở ngay ứng dụng (Safari, YouTube, Zalo, TikTok, Cài đặt, Ghi chú...).\n"
-       << "6. \"open_settings\" — args: {\"page\":\"WIFI|BLUETOOTH|BATTERY|STORAGE|PROFILES|SIRI|ACCESSIBILITY|PRIVACY|DISPLAY|SOUND|GENERAL\"} -> Mở thẳng trang Cài đặt sâu của iOS.\n"
-       << "7. \"open_url\" — args: {\"url\":\"https://... hoặc scheme://...\"} -> Mở trang web hoặc deep-link.\n"
-       << "8. \"list_files\" — args: {\"path\":\"/var/mobile/...\"} -> Xem danh sách file & dung lượng trong thư mục.\n"
-       << "9. \"read_file\" — args: {\"path\":\"/var/mobile/...\"} -> Đọc nội dung file văn bản / cấu hình.\n"
-       << "10. \"manage_md\" — Đọc/ghi trực tiếp các file cấu hình Markdown (.md) của Antigravity iOS:\n"
-       << "    - Liệt kê tất cả file .md: {\"op\":\"list\"}\n"
-       << "    - Đọc file: {\"op\":\"read\",\"folder\":\"root|rules|skills\",\"name\":\"GEMINI.md hoặc tên_file.md\"}\n"
-       << "    - Ghi/Tạo mới file .md theo yêu cầu chủ máy: {\"op\":\"write\",\"folder\":\"root|rules|skills\",\"name\":\"tên_file.md\",\"content\":\"...\"}\n"
-       << "11. \"clipboard\" — args: {\"op\":\"get\"} hoặc {\"op\":\"set\",\"text\":\"...\"} -> Đọc/ghi bộ nhớ tạm.\n"
-       << "12. \"siri_voice_setup\" — args: {} -> Chép đường dẫn giọng nói Tiếng Việt (agy://voice) và mở Phím tắt / Cài đặt để gắn khẩu lệnh hoặc Gõ mặt lưng gọi trợ lý Tiếng Việt.\n"
-       << "13. \"ui_screen\" — Nhìn và chạm/vuốt/nhập chữ trên màn hình cảm ứng (tọa độ chuẩn hóa [0..1000], (0,0) góc trên trái, (1000,1000) góc dưới phải):\n"
-       << "    - Chụp màn hình hiện tại: {\"op\":\"capture\",\"wait_ms\":600}\n"
-       << "    - Chạm: {\"op\":\"tap\",\"x\":500,\"y\":420} (hoặc \"double_tap\", \"long_press\")\n"
-       << "    - Vuốt: {\"op\":\"swipe\",\"x\":500,\"y\":760,\"x2\":500,\"y2\":240,\"duration_ms\":350}\n"
-       << "    - Nhập Tiếng Việt vào ô đang focus: {\"op\":\"type\",\"text\":\"nội dung\",\"submit\":true}\n"
-       << "    - Xóa ô đang focus: {\"op\":\"clear\"}\n"
-       << "    - Về màn hình chính: {\"op\":\"home\"}\n\n"
-       << "QUY TẮC THỰC THI:\n"
-       << "- Trò chuyện bình thường: trả về ngay {\"type\":\"reply\",...}.\n"
-       << "- Kiểm tra an toàn máy / quét file lạ / xem RAM, Pin, Bộ nhớ / dọn rác / chỉnh file .md: BẮT BUỘC gọi đúng công cụ (system_audit, device_status, clean_junk, manage_md) để lấy dữ liệu thật rồi báo cáo rõ ràng.\n"
-       << "- Điều khiển giao diện app khác: gọi open_app hoặc open_settings -> gọi ui_screen {\"op\":\"capture\"} để nhìn màn hình -> gọi ui_screen tap/swipe/type cho đến khi hoàn tất rồi trả về {\"type\":\"reply\",...}.";
+       << "1) THỰC THI TỨC THÌ NHƯ SIRI (1 LƯỢT DUY NHẤT, KHÔNG CHỤP MÀN HÌNH — ƯU TIÊN SỐ 1):\n"
+       << "   {\"type\":\"exec\",\"status\":\"Mô tả ngắn\",\"actions\":[{\"tool\":\"<tên_tool>\",\"args\":{...}}],\"reply\":\"Câu trả lời Tiếng Việt ngắn gọn xác nhận đã làm xong\"}\n"
+       << "2) GỌI CÔNG CỤ ĐỌC DỮ LIỆU CHUYÊN SÂU (khi cần đọc kết quả trả về trước khi báo cáo, vd system_audit, clean_junk, read_file, manage_md):\n"
+       << "   {\"type\":\"tool\",\"status\":\"Mô tả ngắn\",\"tool\":\"<tên_tool>\",\"args\":{...}}\n"
+       << "3) TRẢ LỜI TRỰC TIẾP (trò chuyện hoặc trả lời dựa trên <LIVE_IPHONE_SYSTEM_STATE> đã có sẵn):\n"
+       << "   {\"type\":\"reply\",\"reply\":\"Nội dung trả lời Tiếng Việt\"}\n\n"
+       << "CÁC CÔNG CỤ HỆ THỐNG TRỰC TIẾP TRÊN IPHONE (CHẠY NGAY < 0.2 GIÂY, KHÔNG CẦN CHỤP MÀN HÌNH):\n"
+       << "- \"play_media\" — args: {\"app\":\"auto|youtube|tiktok|spotify|zing|music\",\"query\":\"tên bài hát/ca sĩ (để trống nếu chỉ mở phát nhạc ngẫu nhiên)\"} -> Tự tìm mã bài hát và mở phát nhạc/video ngay lập tức không cần chụp màn hình.\n"
+       << "- \"media_control\" — args: {\"action\":\"play|pause|toggle|next|prev\"} -> Phát tiếp, tạm dừng, qua bài, lùi bài nhạc/video toàn hệ thống.\n"
+       << "- \"set_flashlight\" — args: {\"on\":true|false,\"level\":1.0} -> Bật/tắt đèn pin phần cứng ngay lập tức.\n"
+       << "- \"set_volume\" — args: {\"percent\":0..100} hoặc {\"delta\":20|-20} -> Chỉnh âm lượng hệ thống ngay lập tức.\n"
+       << "- \"set_brightness\" — args: {\"percent\":0..100} hoặc {\"delta\":25|-25} -> Chỉnh độ sáng màn hình phần cứng ngay lập tức.\n"
+       << "- \"system_toggle\" — args: {\"target\":\"wifi|bluetooth|airplane|low_power\",\"on\":true|false} -> Bật/tắt nhanh Wi-Fi, Bluetooth, Máy bay, Chế độ nguồn điện thấp.\n"
+       << "- \"open_app\" — args: {\"query\":\"bundle_id hoặc Tên app (đã có sẵn trong LIVE_IPHONE_SYSTEM_STATE)\"} -> Mở thẳng bất kỳ ứng dụng nào trên máy.\n"
+       << "- \"open_settings\" — args: {\"page\":\"WIFI|BLUETOOTH|BATTERY|STORAGE|PROFILES|SIRI|ACCESSIBILITY|PRIVACY|DISPLAY|SOUND|GENERAL\"} -> Mở thẳng trang Cài đặt sâu.\n"
+       << "- \"call_or_sms\" — args: {\"op\":\"call|sms\",\"target\":\"số điện thoại\",\"body\":\"nội dung tin nhắn\"} -> Quay số gọi điện hoặc mở khung nhắn tin.\n"
+       << "- \"maps_navigate\" — args: {\"query\":\"địa điểm\"} -> Mở chỉ đường Google Maps / Apple Maps ngay lập tức.\n"
+       << "- \"web_search\" — args: {\"query\":\"từ khóa hoặc URL\"} -> Tìm kiếm Google hoặc mở web ngay.\n"
+       << "- \"open_url\" — args: {\"url\":\"scheme://...\"} -> Mở mọi URL / deep-link hệ thống.\n"
+       << "- \"device_status\" — args: {} -> Đo lại chi tiết RAM 6GB, bộ nhớ, Pin, nhiệt độ, IP.\n"
+       << "- \"system_audit\" — args: {} -> Quét chuyên sâu dylib lạ, LaunchDaemons, cổng mạng nội bộ, Profile/MDM, app ngoài App Store.\n"
+       << "- \"clean_junk\" — args: {} -> Xóa file rác/log chẩn đoán và trả về số MB giải phóng thực tế.\n"
+       << "- \"list_files\" / \"read_file\" — args: {\"path\":\"/var/mobile/...\"} -> Duyệt và đọc file hệ thống.\n"
+       << "- \"manage_md\" — args: {\"op\":\"list|read|write|delete\",\"folder\":\"root|rules|skills\",\"name\":\"...\",\"content\":\"...\"} -> Quản lý cấu hình .md.\n"
+       << "- \"clipboard\" — args: {\"op\":\"get|set\",\"text\":\"...\"} -> Đọc/ghi clipboard.\n"
+       << "- \"siri_voice_setup\" — args: {} -> Chép agy://voice và mở Phím tắt.\n"
+       << "- \"ui_screen\" — CHỈ DÙNG LÀM PHƯƠNG ÁN CUỐI CÙNG khi chủ máy bắt buộc yêu cầu nhìn/bấm vào nút bên trong giao diện app không có deep-link: {\"op\":\"capture|tap|double_tap|long_press|swipe|type|clear|home\",\"x\":500,\"y\":500}.\n\n"
+       << "LUẬT TỐC ĐỘ SIRI (BẮT BUỘC TUÂN THỦ):\n"
+       << "1. TUYỆT ĐỐI KHÔNG gọi \"ui_screen\" chụp màn hình hay \"list_apps\" cho các lệnh mở app, bật nhạc, đèn pin, âm lượng, độ sáng, cài đặt, chỉ đường, tìm kiếm, hỏi thông tin máy (vì toàn bộ app & thông số máy đã nằm sẵn trong <LIVE_IPHONE_SYSTEM_STATE>).\n"
+       << "2. Với mọi lệnh hành động (kể cả chuỗi nhiều lệnh như 'bật đèn pin, giảm âm lượng 50% rồi mở TikTok bật nhạc'), hãy gom tất cả vào mảng \"actions\" trong 1 JSON {\"type\":\"exec\",\"actions\":[...],\"reply\":\"...\"} để máy thực thi liền 1 mạch trong 0.2 giây!";
     return ss.str();
 }
 
@@ -582,7 +587,7 @@ std::string BuildAgentStepPrompt(
         ss << "CẢNH BÁO: Bạn đang lặp lại cùng một thao tác. Hãy đổi hướng xử lý hoặc kết thúc bằng type=\"reply\" báo cáo kết quả hiện tại.\n";
     }
 
-    ss << "Hãy trả về JSON object duy nhất tiếp theo (type=\"tool\" hoặc type=\"reply\").";
+    ss << "Hãy trả về JSON object duy nhất tiếp theo (type=\"exec\", type=\"tool\" hoặc type=\"reply\").";
     return ss.str();
 }
 
@@ -651,11 +656,12 @@ std::string BuildGeminiRequestJson(
     root.Set("contents", std::move(contents));
 
     JsonValue genCfg = JsonValue::MakeObject();
-    const bool isGemini3Or4 = (cfg.model.rfind("gemini-4", 0) == 0) ||
-                              (cfg.model.rfind("gemini-3", 0) == 0);
-    if (isGemini3Or4) {
+    const bool isGemini4 = (cfg.model.rfind("gemini-4", 0) == 0);
+    const bool isGemini3 = (cfg.model.rfind("gemini-3", 0) == 0);
+    if (isGemini4 || isGemini3) {
         JsonValue thinkCfg = JsonValue::MakeObject();
-        thinkCfg.Set("thinkingLevel", JsonValue::MakeString("LOW"));
+        const bool supportsMinimal = (cfg.model.find("flash-lite") != std::string::npos);
+        thinkCfg.Set("thinkingLevel", JsonValue::MakeString(supportsMinimal ? "MINIMAL" : "LOW"));
         genCfg.Set("thinkingConfig", std::move(thinkCfg));
         genCfg.Set("maxOutputTokens", JsonValue::MakeNumber(32768));
     } else {
@@ -801,7 +807,7 @@ bool ParseAgentTurnDecision(
             outError = "Phản hồi trống";
             return false;
         }
-        if (trimmed.front() == '{') {
+        if (trimmed.front() == '{' || trimmed.front() == '[') {
             outError = "Phản hồi JSON bị ngắt giữa chừng, cần sinh lại đầy đủ JSON object";
             return false;
         }
@@ -824,7 +830,7 @@ bool ParseAgentTurnDecision(
     d.statusLabel = obj.GetString("status");
     std::string t = ToLowerAscii(obj.GetString("type"));
 
-    if (t == "reply" || (!obj.Find("tool") && obj.Find("reply"))) {
+    if (t == "reply" || (!obj.Find("tool") && !obj.Find("actions") && obj.Find("reply"))) {
         d.isFinalReply = true;
         d.replyText = obj.GetString("reply");
         if (d.replyText.empty()) d.replyText = d.thought;
@@ -836,26 +842,63 @@ bool ParseAgentTurnDecision(
         return true;
     }
 
-    d.isFinalReply = false;
-    d.toolName = ToLowerAscii(obj.GetString("tool"));
-    if (d.toolName.empty()) {
-        outError = "Thiếu tên tool trong JSON";
-        return false;
-    }
-
-    if (const JsonValue* a = obj.Find("args")) {
-        if (a->type == JsonType::Object) {
-            d.toolArgs = *a;
-        } else {
-            d.toolArgs = JsonValue::MakeObject();
+    // Single-trip batch execution ("type": "exec" or "actions": [...])
+    if (const JsonValue* actArr = obj.Find("actions")) {
+        if (actArr->type == JsonType::Array && !actArr->arrVal.empty()) {
+            for (const auto& item : actArr->arrVal) {
+                if (item.type != JsonType::Object) continue;
+                std::string tn = ToLowerAscii(item.GetString("tool"));
+                if (tn.empty()) continue;
+                AgentActionCall call;
+                call.toolName = tn;
+                if (const JsonValue* a = item.Find("args")) {
+                    call.toolArgs = (a->type == JsonType::Object) ? *a : JsonValue::MakeObject();
+                } else {
+                    call.toolArgs = JsonValue::MakeObject();
+                }
+                call.statusLabel = item.GetString("status", d.statusLabel.empty() ? ("Thực thi " + tn) : d.statusLabel);
+                d.batchActions.push_back(std::move(call));
+            }
         }
-    } else {
-        d.toolArgs = JsonValue::MakeObject();
     }
 
-    if (d.statusLabel.empty()) {
-        d.statusLabel = "Đang chạy " + d.toolName + "...";
+    if (d.batchActions.empty()) {
+        std::string singleTool = ToLowerAscii(obj.GetString("tool"));
+        if (singleTool.empty()) {
+            outError = "Thiếu tên tool trong JSON";
+            return false;
+        }
+        JsonValue singleArgs = JsonValue::MakeObject();
+        if (const JsonValue* a = obj.Find("args")) {
+            if (a->type == JsonType::Object) singleArgs = *a;
+        }
+        std::string stLbl = d.statusLabel.empty() ? ("Thực thi " + singleTool) : d.statusLabel;
+        d.batchActions.push_back(AgentActionCall{singleTool, singleArgs, stLbl});
     }
+
+    d.isFinalReply = false;
+    d.toolName = d.batchActions.front().toolName;
+    d.toolArgs = d.batchActions.front().toolArgs;
+    if (d.statusLabel.empty()) {
+        d.statusLabel = d.batchActions.front().statusLabel;
+    }
+
+    d.replyText = obj.GetString("reply");
+    if ((t == "exec" || !d.replyText.empty()) && !d.replyText.empty()) {
+        // Only auto-finish after actions when none of the actions require inspecting output
+        bool requiresObservation = false;
+        for (const auto& act : d.batchActions) {
+            if (act.toolName == "ui_screen" || act.toolName == "system_audit" ||
+                act.toolName == "security_scan" || act.toolName == "clean_junk" ||
+                act.toolName == "read_file" || act.toolName == "list_files" ||
+                (act.toolName == "manage_md" && act.toolArgs.GetString("op", "list") != "write")) {
+                requiresObservation = true;
+                break;
+            }
+        }
+        d.finishAfterActions = !requiresObservation;
+    }
+
     outDecision = std::move(d);
     return true;
 }

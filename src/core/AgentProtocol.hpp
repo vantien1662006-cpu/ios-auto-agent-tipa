@@ -170,13 +170,21 @@ struct ToolObservation {
     std::string attachedBase64Jpeg; // Non-empty when a screen capture was produced
 };
 
+struct AgentActionCall {
+    std::string toolName;
+    JsonValue toolArgs;
+    std::string statusLabel;
+};
+
 struct AgentTurnDecision {
     bool isFinalReply = false;
+    bool finishAfterActions = false;
     std::string thought;
-    std::string statusLabel; // Short Vietnamese status badge for UI, e.g. "Đang quét tiến trình & dylib..."
-    std::string replyText;   // Populated when isFinalReply == true
-    std::string toolName;    // Populated when isFinalReply == false
-    JsonValue toolArgs;      // Object of arguments for toolName
+    std::string statusLabel; // Short Vietnamese status badge for UI
+    std::string replyText;   // Populated when isFinalReply == true or finishAfterActions == true
+    std::string toolName;    // Primary/first tool name
+    JsonValue toolArgs;      // Primary/first tool arguments
+    std::vector<AgentActionCall> batchActions;
 };
 
 struct SkillSummaryItem {
@@ -188,6 +196,7 @@ struct CustomMdContext {
     std::string geminiMdContent;
     std::vector<std::pair<std::string, std::string>> activeRules; // (filename, content)
     std::vector<SkillSummaryItem> availableSkills;
+    std::string liveSystemSnapshot; // Real-time iPhone hardware state + all installed apps & bundle IDs
 };
 
 std::string BuildChatAgentSystemPrompt(const CustomMdContext& mdCtx = CustomMdContext{});
