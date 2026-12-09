@@ -1,0 +1,39 @@
+name: Build TrollStore AutoAgent TIPA
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-tipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ldid
+        run: brew install ldid || brew install ldid-procursus || true
+
+      - name: Compile AutoAgent.tipa (iOS 15.0 - 16.6.1 arm64)
+        run: |
+          sed -i '' 's/\r$//' scripts/build_tipa_macos.sh ios_resources/*.plist
+          bash scripts/build_tipa_macos.sh
+
+      - name: Verify Mach-O binaries & entitlements
+        run: |
+          file build_ios/Payload/AutoAgent.app/AutoAgent
+          file build_ios/Payload/AutoAgent.app/autoagentd
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -e build_ios/Payload/AutoAgent.app/autoagentd | head -n 25
+          fi
+          ls -lh dist/
+
+      - name: Upload AutoAgent TrollStore Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoAgent-TrollStore-Package
+          path: |
+            dist/AutoAgent.tipa
+            dist/AutoAgent.ipa
+          if-no-files-found: error
