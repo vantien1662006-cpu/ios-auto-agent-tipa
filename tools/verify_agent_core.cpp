@@ -118,7 +118,33 @@ int main() {
         // Verify Gemini 4 LOW thinkingLevel & removal of deprecated temperature parameter
         std::string gem4Req = BuildGeminiRequestJson(cfg, "sys", "Hello", "");
         EXPECT_TRUE(gem4Req.find("\"thinkingLevel\":\"LOW\"") != std::string::npos);
+        EXPECT_TRUE(gem4Req.find("\"maxOutputTokens\":32768") != std::string::npos);
         EXPECT_TRUE(gem4Req.find("\"temperature\"") == std::string::npos);
+
+        // Verify Gemini 4 multi-part non-thought text concatenation & truncated JSON rejection
+        std::string multiPartRaw = R"({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {"thought": true, "text": "Thinking..."},
+                        {"text": "{\"type\":\"reply\",\"thought\":\"Chao hoi\",\"reply\":\"Ch"},
+                        {"text": "ào bạn! Tôi là Antigravity iOS.\"}"}
+                    ]
+                }
+            }]
+        })";
+        std::string multiExtracted;
+        EXPECT_TRUE(ExtractLlmTextFromProviderResponse(ProviderKind::Gemini, multiPartRaw, multiExtracted, err));
+        AgentTurnDecision multiDec;
+        EXPECT_TRUE(ParseAgentTurnDecision(multiExtracted, multiDec, err));
+        EXPECT_TRUE(multiDec.isFinalReply);
+        EXPECT_TRUE(multiDec.replyText == "Chào bạn! Tôi là Antigravity iOS.");
+
+        // Verify truncated JSON starting with '{' is rejected for retry instead of leaking raw JSON to UI
+        AgentTurnDecision truncDec;
+        std::string truncErr;
+        EXPECT_TRUE(!ParseAgentTurnDecision("{\"type\":\"reply\",\"thought\":\"abc\",\"reply\":\"Ch", truncDec, truncErr));
 
         cfg.voiceReplyEnabled = true;
         JsonValue masked = cfg.ToJson(true);
