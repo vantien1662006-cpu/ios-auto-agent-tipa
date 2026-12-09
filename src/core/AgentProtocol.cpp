@@ -93,12 +93,10 @@ private:
         out.clear();
         while (pos_ < s_.size()) {
             char c = s_[pos_++];
-            if (c == '"') {
-                return true;
-            }
+            if (c == '"') return true;
             if (c == '\\') {
                 if (pos_ >= s_.size()) {
-                    err = "Unterminated escape in string";
+                    err = "Unterminated escape";
                     return false;
                 }
                 char esc = s_[pos_++];
@@ -114,7 +112,7 @@ private:
                     case 'u': {
                         uint32_t h1 = 0;
                         if (!ParseHex4(h1)) {
-                            err = "Invalid \\uXXXX escape";
+                            err = "Invalid \\uXXXX";
                             return false;
                         }
                         if (h1 >= 0xD800 && h1 <= 0xDBFF) {
@@ -122,7 +120,7 @@ private:
                                 pos_ += 2;
                                 uint32_t h2 = 0;
                                 if (!ParseHex4(h2) || h2 < 0xDC00 || h2 > 0xDFFF) {
-                                    err = "Invalid UTF-16 low surrogate";
+                                    err = "Invalid low surrogate";
                                     return false;
                                 }
                                 uint32_t cp = 0x10000 + (((h1 - 0xD800) << 10) | (h2 - 0xDC00));
@@ -151,14 +149,14 @@ private:
         size_t start = pos_;
         if (s_[pos_] == '-') ++pos_;
         if (pos_ >= s_.size() || !std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
-            err = "Invalid number at byte " + std::to_string(start);
+            err = "Invalid number";
             return false;
         }
         while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
         if (pos_ < s_.size() && s_[pos_] == '.') {
             ++pos_;
             if (pos_ >= s_.size() || !std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
-                err = "Invalid fractional number at byte " + std::to_string(start);
+                err = "Invalid fraction";
                 return false;
             }
             while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
@@ -167,7 +165,7 @@ private:
             ++pos_;
             if (pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-')) ++pos_;
             if (pos_ >= s_.size() || !std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
-                err = "Invalid exponent at byte " + std::to_string(start);
+                err = "Invalid exponent";
                 return false;
             }
             while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
@@ -176,7 +174,7 @@ private:
         char* endPtr = nullptr;
         double val = std::strtod(token.c_str(), &endPtr);
         if (!endPtr || *endPtr != '\0' || !std::isfinite(val)) {
-            err = "Out-of-range JSON number: " + token;
+            err = "Number out of range";
             return false;
         }
         out = JsonValue::MakeNumber(val);
@@ -184,7 +182,7 @@ private:
     }
 
     bool ParseArray(JsonValue& out, std::string& err, int depth) {
-        ++pos_; // '['
+        ++pos_;
         out = JsonValue::MakeArray();
         SkipWs();
         if (pos_ < s_.size() && s_[pos_] == ']') {
@@ -203,16 +201,16 @@ private:
                 ++pos_;
                 return true;
             } else {
-                err = "Expected ',' or ']' in array at byte " + std::to_string(pos_);
+                err = "Expected ',' or ']'";
                 return false;
             }
         }
-        err = "Unterminated JSON array";
+        err = "Unterminated array";
         return false;
     }
 
     bool ParseObject(JsonValue& out, std::string& err, int depth) {
-        ++pos_; // '{'
+        ++pos_;
         out = JsonValue::MakeObject();
         SkipWs();
         if (pos_ < s_.size() && s_[pos_] == '}') {
@@ -225,7 +223,7 @@ private:
             if (!ParseStringRaw(key, err)) return false;
             SkipWs();
             if (pos_ >= s_.size() || s_[pos_] != ':') {
-                err = "Expected ':' after object key at byte " + std::to_string(pos_);
+                err = "Expected ':'";
                 return false;
             }
             ++pos_;
@@ -241,22 +239,22 @@ private:
                 ++pos_;
                 return true;
             } else {
-                err = "Expected ',' or '}' in object at byte " + std::to_string(pos_);
+                err = "Expected ',' or '}'";
                 return false;
             }
         }
-        err = "Unterminated JSON object";
+        err = "Unterminated object";
         return false;
     }
 
     bool ParseValue(JsonValue& out, std::string& err, int depth) {
         if (depth > 64) {
-            err = "JSON nesting depth exceeded 64";
+            err = "Nesting > 64";
             return false;
         }
         SkipWs();
         if (pos_ >= s_.size()) {
-            err = "Unexpected end of JSON input";
+            err = "Unexpected EOF";
             return false;
         }
         char c = s_[pos_];
@@ -268,25 +266,22 @@ private:
         }
         if (c == '{') return ParseObject(out, err, depth);
         if (c == '[') return ParseArray(out, err, depth);
-        if (c == 't') {
-            if (MatchLiteral("true")) {
-                out = JsonValue::MakeBool(true);
-                return true;
-            }
-        } else if (c == 'f') {
-            if (MatchLiteral("false")) {
-                out = JsonValue::MakeBool(false);
-                return true;
-            }
-        } else if (c == 'n') {
-            if (MatchLiteral("null")) {
-                out = JsonValue::MakeNull();
-                return true;
-            }
-        } else if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
+        if (c == 't' && MatchLiteral("true")) {
+            out = JsonValue::MakeBool(true);
+            return true;
+        }
+        if (c == 'f' && MatchLiteral("false")) {
+            out = JsonValue::MakeBool(false);
+            return true;
+        }
+        if (c == 'n' && MatchLiteral("null")) {
+            out = JsonValue::MakeNull();
+            return true;
+        }
+        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
             return ParseNumber(out, err);
         }
-        err = std::string("Unexpected token at byte ") + std::to_string(pos_);
+        err = "Unexpected token";
         return false;
     }
 };
@@ -318,12 +313,8 @@ void EscapeJsonString(const std::string& s, std::string& out) {
 
 void SerializeImpl(const JsonValue& v, std::string& out) {
     switch (v.type) {
-        case JsonType::Null:
-            out += "null";
-            break;
-        case JsonType::Bool:
-            out += (v.boolVal ? "true" : "false");
-            break;
+        case JsonType::Null: out += "null"; break;
+        case JsonType::Bool: out += (v.boolVal ? "true" : "false"); break;
         case JsonType::Number: {
             if (!std::isfinite(v.numVal)) {
                 out += "0";
@@ -342,9 +333,7 @@ void SerializeImpl(const JsonValue& v, std::string& out) {
             }
             break;
         }
-        case JsonType::String:
-            EscapeJsonString(v.strVal, out);
-            break;
+        case JsonType::String: EscapeJsonString(v.strVal, out); break;
         case JsonType::Array:
             out.push_back('[');
             for (size_t i = 0; i < v.arrVal.size(); ++i) {
@@ -374,9 +363,7 @@ std::string ToLowerAscii(std::string s) {
 }
 
 std::string TrimTrailingSlash(std::string u) {
-    while (!u.empty() && u.back() == '/') {
-        u.pop_back();
-    }
+    while (!u.empty() && u.back() == '/') u.pop_back();
     return u;
 }
 
@@ -413,25 +400,17 @@ std::string ExtractFirstJsonObject(const std::string& rawText) {
     for (size_t i = 0; i < rawText.size(); ++i) {
         char c = rawText[i];
         if (inString) {
-            if (escaped) {
-                escaped = false;
-            } else if (c == '\\') {
-                escaped = true;
-            } else if (c == '"') {
-                inString = false;
-            }
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inString = false;
             continue;
         }
-
         if (c == '"' && braceDepth > 0) {
             inString = true;
             continue;
         }
-
         if (c == '{') {
-            if (braceDepth == 0) {
-                startIdx = i;
-            }
+            if (braceDepth == 0) startIdx = i;
             ++braceDepth;
         } else if (c == '}') {
             if (braceDepth > 0) {
@@ -456,9 +435,7 @@ JsonValue AgentConfig::ToJson(bool maskSecrets) const {
     o.Set("step_delay_ms", JsonValue::MakeNumber(stepDelayMs));
     o.Set("capture_scale", JsonValue::MakeNumber(captureScale));
     o.Set("jpeg_quality", JsonValue::MakeNumber(jpegQuality));
-    o.Set("telegram_bot_token", JsonValue::MakeString(maskSecrets ? MaskSecretString(telegramBotToken) : telegramBotToken));
-    o.Set("has_telegram_token", JsonValue::MakeBool(!telegramBotToken.empty()));
-    o.Set("telegram_chat_id", JsonValue::MakeString(telegramChatId));
+    o.Set("voice_reply", JsonValue::MakeBool(voiceReplyEnabled));
     return o;
 }
 
@@ -469,57 +446,37 @@ AgentConfig AgentConfig::FromJson(const JsonValue& obj) {
 AgentConfig AgentConfig::FromJson(const JsonValue& obj, const AgentConfig& previous) {
     AgentConfig cfg = previous;
     std::string prov = ToLowerAscii(obj.GetString("provider", cfg.provider == ProviderKind::OpenAICompat ? "openai" : "gemini"));
-    if (prov == "openai" || prov == "openai_compat" || prov == "openrouter") {
-        cfg.provider = ProviderKind::OpenAICompat;
-    } else {
-        cfg.provider = ProviderKind::Gemini;
-    }
+    cfg.provider = (prov == "openai" || prov == "openai_compat" || prov == "openrouter")
+                       ? ProviderKind::OpenAICompat
+                       : ProviderKind::Gemini;
 
     if (obj.Find("api_key")) {
         std::string k = obj.GetString("api_key");
-        if (!IsMaskedPlaceholder(k)) {
+        if (!k.empty() && !IsMaskedPlaceholder(k)) {
             cfg.apiKey = k;
         }
     }
-
     std::string m = obj.GetString("model", cfg.model);
     if (!m.empty()) cfg.model = m;
 
     if (obj.Find("base_url")) {
         std::string u = TrimTrailingSlash(obj.GetString("base_url"));
-        if (!u.empty()) {
-            cfg.baseUrl = u;
-        } else {
-            cfg.baseUrl = (cfg.provider == ProviderKind::OpenAICompat)
-                              ? "https://api.openai.com/v1"
-                              : "https://generativelanguage.googleapis.com";
-        }
+        if (!u.empty()) cfg.baseUrl = u;
     }
 
-    cfg.maxSteps = std::clamp(static_cast<int>(obj.GetNumber("max_steps", cfg.maxSteps)), 1, 100);
-    cfg.stepDelayMs = std::clamp(static_cast<int>(obj.GetNumber("step_delay_ms", cfg.stepDelayMs)), 250, 10000);
+    cfg.maxSteps = std::clamp(static_cast<int>(obj.GetNumber("max_steps", cfg.maxSteps)), 1, 60);
+    cfg.stepDelayMs = std::clamp(static_cast<int>(obj.GetNumber("step_delay_ms", cfg.stepDelayMs)), 250, 8000);
     cfg.captureScale = std::clamp(obj.GetNumber("capture_scale", cfg.captureScale), 0.25, 1.0);
     cfg.jpegQuality = std::clamp(obj.GetNumber("jpeg_quality", cfg.jpegQuality), 0.30, 0.95);
-
-    if (obj.Find("telegram_bot_token")) {
-        std::string t = obj.GetString("telegram_bot_token");
-        if (!IsMaskedPlaceholder(t)) {
-            cfg.telegramBotToken = t;
-        }
-    }
-    if (obj.Find("telegram_chat_id")) {
-        cfg.telegramChatId = obj.GetString("telegram_chat_id");
+    if (obj.Find("voice_reply")) {
+        cfg.voiceReplyEnabled = obj.GetBool("voice_reply", cfg.voiceReplyEnabled);
     }
     return cfg;
 }
 
 bool NormalizeCoord1000(double rawX1000, double rawY1000, NormalizedPoint& outPt) {
-    if (!std::isfinite(rawX1000) || !std::isfinite(rawY1000)) {
-        return false;
-    }
-    if (rawX1000 < -50.0 || rawX1000 > 1050.0 || rawY1000 < -50.0 || rawY1000 > 1050.0) {
-        return false;
-    }
+    if (!std::isfinite(rawX1000) || !std::isfinite(rawY1000)) return false;
+    if (rawX1000 < -50.0 || rawX1000 > 1050.0 || rawY1000 < -50.0 || rawY1000 > 1050.0) return false;
     double clampedX = std::clamp(rawX1000, 2.0, 998.0);
     double clampedY = std::clamp(rawY1000, 2.0, 998.0);
     outPt.norm1000X = clampedX;
@@ -529,121 +486,103 @@ bool NormalizeCoord1000(double rawX1000, double rawY1000, NormalizedPoint& outPt
     return true;
 }
 
-std::string AgentAction::ActionName() const {
-    switch (type) {
-        case ActionType::Tap: return "tap";
-        case ActionType::DoubleTap: return "double_tap";
-        case ActionType::LongPress: return "long_press";
-        case ActionType::Swipe: return "swipe";
-        case ActionType::TypeText: return "type_text";
-        case ActionType::ClearText: return "clear_text";
-        case ActionType::PressKey: return "press_key";
-        case ActionType::OpenApp: return "open_app";
-        case ActionType::OpenUrl: return "open_url";
-        case ActionType::Home: return "home";
-        case ActionType::Wait: return "wait";
-        case ActionType::Done: return "done";
-        case ActionType::Fail: return "fail";
-    }
-    return "fail";
-}
-
-std::string AgentAction::Fingerprint() const {
-    char buf[192];
-    switch (type) {
-        case ActionType::Tap:
-        case ActionType::DoubleTap:
-        case ActionType::LongPress:
-            // Quantize to 20/1000 grid buckets to catch jittered repeated taps on the same dead spot
-            std::snprintf(buf, sizeof(buf), "%s:%d:%d",
-                          ActionName().c_str(),
-                          static_cast<int>(start.norm1000X / 20.0),
-                          static_cast<int>(start.norm1000Y / 20.0));
-            return buf;
-        case ActionType::Swipe:
-            std::snprintf(buf, sizeof(buf), "swipe:%d:%d->%d:%d",
-                          static_cast<int>(start.norm1000X / 40.0),
-                          static_cast<int>(start.norm1000Y / 40.0),
-                          static_cast<int>(end.norm1000X / 40.0),
-                          static_cast<int>(end.norm1000Y / 40.0));
-            return buf;
-        case ActionType::TypeText:
-            return "type:" + text;
-        case ActionType::OpenApp:
-            return "open_app:" + bundleId + ":" + text;
-        case ActionType::OpenUrl:
-            return "open_url:" + url;
-        default:
-            return ActionName() + ":" + key;
-    }
-}
-
-std::string BuildSystemPrompt(const std::string& installedAppsCatalog) {
+std::string BuildChatAgentSystemPrompt(const CustomMdContext& mdCtx) {
     std::ostringstream ss;
-    ss << "Bạn là AutoAgent chạy trực tiếp trên iPhone 14 (iOS 16.6.1).\n"
-       << "Mỗi lượt bạn nhận ảnh chụp màn hình hiện tại và mục tiêu của người dùng, và PHẢI trả về ĐÚNG MỘT JSON object duy nhất (không markdown, không giải thích ngoài JSON).\n\n"
-       << "HỆ TỌA ĐỘ CHUẨN HÓA [0..1000]:\n"
-       << "- Gốc (0, 0) là góc trên bên trái màn hình; (1000, 1000) là góc dưới bên phải.\n"
-       << "- Vùng tai thỏ / thanh trạng thái trên cùng là y < 55 (tránh chạm trừ khi cần cuộn lên đầu trang).\n"
-       << "- Thanh Home bar dưới cùng là y > 965.\n"
-       << "- Vuốt quay lại (Back trên iOS): action=\"swipe\", x=20, y=500, x2=380, y2=500.\n"
-       << "- Cuộn xuống xem nội dung bên dưới: action=\"swipe\", x=500, y=760, x2=500, y2=240.\n\n"
-       << "DANH SÁCH ACTION HỢP LỆ:\n"
-       << "1. {\"thought\":\"...\",\"action\":\"tap\",\"x\":500,\"y\":420}\n"
-       << "2. {\"thought\":\"...\",\"action\":\"double_tap\",\"x\":500,\"y\":420}\n"
-       << "3. {\"thought\":\"...\",\"action\":\"long_press\",\"x\":500,\"y\":420,\"duration_ms\":900}\n"
-       << "4. {\"thought\":\"...\",\"action\":\"swipe\",\"x\":500,\"y\":760,\"x2\":500,\"y2\":240,\"duration_ms\":360}\n"
-       << "5. {\"thought\":\"...\",\"action\":\"type_text\",\"text\":\"nội dung tiếng Việt hoặc URL\",\"submit\":true} (CHỈ gọi sau khi ô nhập liệu đã được tap và con trỏ/bàn phím đã hiện).\n"
-       << "6. {\"thought\":\"...\",\"action\":\"clear_text\"} (xóa toàn bộ chữ trong ô đang focus).\n"
-       << "7. {\"thought\":\"...\",\"action\":\"press_key\",\"key\":\"enter|backspace|escape|space|tab|up|down|left|right\"}\n"
-       << "8. {\"thought\":\"...\",\"action\":\"open_app\",\"bundle_id\":\"com.apple.mobilesafari\",\"text\":\"Safari\"} (ưu tiên mở thẳng app bằng open_app thay vì lướt màn hình chính tìm icon).\n"
-       << "9. {\"thought\":\"...\",\"action\":\"open_url\",\"url\":\"https://...\"}\n"
-       << "10. {\"thought\":\"...\",\"action\":\"home\"}\n"
-       << "11. {\"thought\":\"...\",\"action\":\"wait\",\"duration_ms\":1500}\n"
-       << "12. {\"thought\":\"...\",\"action\":\"done\",\"result\":\"Tóm tắt kết quả đã hoàn thành\"}\n"
-       << "13. {\"thought\":\"...\",\"action\":\"fail\",\"result\":\"Lý do không thể tiếp tục (ví dụ cần mật khẩu/2FA/mã xác minh)\"}\n\n"
-       << "QUY TẮC BẮT BUỘC:\n"
-       << "- Nếu gặp hộp thoại mã xác minh bảo mật, xác thực 2 lớp, hoặc màn hình thanh toán tiền thật: dừng ngay với action=\"fail\" và báo người dùng xử lý.\n"
-       << "- Không chạm vào nút 'Dừng Ngay' của AutoAgent trừ khi nhiệm vụ yêu cầu.\n";
+    ss << "Bạn là Antigravity iOS — trợ lý cá nhân & điều hành thiết bị chạy trực tiếp trên iPhone 14 (iOS 16.6.1) của chủ máy.\n"
+       << "Luôn ưu tiên tuân thủ tuyệt đối các chỉ thị tùy chỉnh trong <GEMINI_MD> và <USER_RULES> do chủ máy thiết lập.\n\n";
 
-    if (!installedAppsCatalog.empty()) {
-        ss << "\nCÁC APP ĐÃ CÀI TRÊN MÁY (Tên -> bundle_id):\n" << installedAppsCatalog << "\n";
+    if (!mdCtx.geminiMdContent.empty()) {
+        ss << "<GEMINI_MD>\n" << mdCtx.geminiMdContent << "\n</GEMINI_MD>\n\n";
     }
+
+    if (!mdCtx.activeRules.empty()) {
+        ss << "<USER_RULES>\n";
+        for (const auto& rule : mdCtx.activeRules) {
+            ss << "### [" << rule.first << "]\n" << rule.second << "\n\n";
+        }
+        ss << "</USER_RULES>\n\n";
+    }
+
+    if (!mdCtx.availableSkills.empty()) {
+        ss << "<AVAILABLE_SKILLS>\n"
+           << "Các file kỹ năng (.md) có trong thư mục config/skills/ (dùng tool \"manage_md\" với op=\"read\", folder=\"skills\", name=\"...\" để đọc chi tiết khi cần):\n";
+        for (const auto& sk : mdCtx.availableSkills) {
+            ss << "- " << sk.fileName << ": " << sk.firstLineSummary << "\n";
+        }
+        ss << "</AVAILABLE_SKILLS>\n\n";
+    }
+
+    ss << "ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (ĐÚNG 1 JSON OBJECT DUY NHẤT, KHÔNG VĂN BẢN NGOÀI JSON):\n"
+       << "- Khi cần gọi công cụ trên máy:\n"
+       << "  {\"type\":\"tool\",\"thought\":\"...\",\"status\":\"Mô tả ngắn đang làm gì\",\"tool\":\"<tên_tool>\",\"args\":{...}}\n"
+       << "- Khi trả lời cho chủ máy:\n"
+       << "  {\"type\":\"reply\",\"thought\":\"...\",\"reply\":\"Nội dung trả lời Tiếng Việt\"}\n\n"
+       << "CÁC CÔNG CỤ TRÊN IPHONE:\n"
+       << "1. \"device_status\" — args: {} -> Đo thực tế RAM (Active/Wired/Compressed/Free trên 6GB), bộ nhớ trống/tổng, % Pin, nhiệt độ, uptime, IP mạng.\n"
+       << "2. \"system_audit\" — args: {} -> Quét toàn diện an toàn hệ thống trên iOS: thư viện động (.dylib) nạp thêm, LaunchDaemons chạy nền, cổng mạng nội bộ đang mở, cấu hình Profile/MDM và danh sách app cài ngoài App Store.\n"
+       << "3. \"clean_junk\" — args: {} -> Quét và dọn file tạm, bộ nhớ đệm, log chẩn đoán cũ và báo số MB đã giải phóng.\n"
+       << "4. \"list_apps\" — args: {} -> Liệt kê toàn bộ ứng dụng trên máy (Tên + bundle_id).\n"
+       << "5. \"open_app\" — args: {\"query\":\"Tên app hoặc bundle_id\"} -> Mở ngay ứng dụng (Safari, YouTube, Zalo, TikTok, Cài đặt, Ghi chú...).\n"
+       << "6. \"open_settings\" — args: {\"page\":\"WIFI|BLUETOOTH|BATTERY|STORAGE|PROFILES|SIRI|ACCESSIBILITY|PRIVACY|DISPLAY|SOUND|GENERAL\"} -> Mở thẳng trang Cài đặt sâu của iOS.\n"
+       << "7. \"open_url\" — args: {\"url\":\"https://... hoặc scheme://...\"} -> Mở trang web hoặc deep-link.\n"
+       << "8. \"list_files\" — args: {\"path\":\"/var/mobile/...\"} -> Xem danh sách file & dung lượng trong thư mục.\n"
+       << "9. \"read_file\" — args: {\"path\":\"/var/mobile/...\"} -> Đọc nội dung file văn bản / cấu hình.\n"
+       << "10. \"manage_md\" — Đọc/ghi trực tiếp các file cấu hình Markdown (.md) của Antigravity iOS:\n"
+       << "    - Liệt kê tất cả file .md: {\"op\":\"list\"}\n"
+       << "    - Đọc file: {\"op\":\"read\",\"folder\":\"root|rules|skills\",\"name\":\"GEMINI.md hoặc tên_file.md\"}\n"
+       << "    - Ghi/Tạo mới file .md theo yêu cầu chủ máy: {\"op\":\"write\",\"folder\":\"root|rules|skills\",\"name\":\"tên_file.md\",\"content\":\"...\"}\n"
+       << "11. \"clipboard\" — args: {\"op\":\"get\"} hoặc {\"op\":\"set\",\"text\":\"...\"} -> Đọc/ghi bộ nhớ tạm.\n"
+       << "12. \"siri_voice_setup\" — args: {} -> Chép đường dẫn giọng nói Tiếng Việt (agy://voice) và mở Phím tắt / Cài đặt để gắn khẩu lệnh hoặc Gõ mặt lưng gọi trợ lý Tiếng Việt.\n"
+       << "13. \"ui_screen\" — Nhìn và chạm/vuốt/nhập chữ trên màn hình cảm ứng (tọa độ chuẩn hóa [0..1000], (0,0) góc trên trái, (1000,1000) góc dưới phải):\n"
+       << "    - Chụp màn hình hiện tại: {\"op\":\"capture\",\"wait_ms\":600}\n"
+       << "    - Chạm: {\"op\":\"tap\",\"x\":500,\"y\":420} (hoặc \"double_tap\", \"long_press\")\n"
+       << "    - Vuốt: {\"op\":\"swipe\",\"x\":500,\"y\":760,\"x2\":500,\"y2\":240,\"duration_ms\":350}\n"
+       << "    - Nhập Tiếng Việt vào ô đang focus: {\"op\":\"type\",\"text\":\"nội dung\",\"submit\":true}\n"
+       << "    - Xóa ô đang focus: {\"op\":\"clear\"}\n"
+       << "    - Về màn hình chính: {\"op\":\"home\"}\n\n"
+       << "QUY TẮC THỰC THI:\n"
+       << "- Trò chuyện bình thường: trả về ngay {\"type\":\"reply\",...}.\n"
+       << "- Kiểm tra an toàn máy / quét file lạ / xem RAM, Pin, Bộ nhớ / dọn rác / chỉnh file .md: BẮT BUỘC gọi đúng công cụ (system_audit, device_status, clean_junk, manage_md) để lấy dữ liệu thật rồi báo cáo rõ ràng.\n"
+       << "- Điều khiển giao diện app khác: gọi open_app hoặc open_settings -> gọi ui_screen {\"op\":\"capture\"} để nhìn màn hình -> gọi ui_screen tap/swipe/type cho đến khi hoàn tất rồi trả về {\"type\":\"reply\",...}.";
     return ss.str();
 }
 
-std::string BuildUserTurnPrompt(
-    const std::string& goal,
+std::string BuildAgentStepPrompt(
+    const std::vector<ChatTurnMessage>& recentConversation,
+    const std::string& currentUserMessage,
+    const std::vector<ToolObservation>& currentTurnObservations,
     int currentStep,
     int maxSteps,
-    int screenWidthPx,
-    int screenHeightPx,
-    const std::vector<StepRecord>& history,
-    bool stuckLoopWarning) {
+    bool stuckWarning) {
     std::ostringstream ss;
-    ss << "MỤC TIÊU: " << goal << "\n"
-       << "BƯỚC HIỆN TẠI: " << currentStep << "/" << maxSteps
-       << " | Độ phân giải LCD gốc: " << screenWidthPx << "x" << screenHeightPx << " px.\n";
 
-    if (!history.empty()) {
-        ss << "LỊCH SỬ CÁC BƯỚC GẦN NHẤT:\n";
-        size_t startIdx = history.size() > 8 ? (history.size() - 8) : 0;
-        for (size_t i = startIdx; i < history.size(); ++i) {
-            const auto& h = history[i];
-            ss << "- Bước " << h.stepIndex << ": " << h.actionSummary;
-            if (!h.executionNote.empty()) {
-                ss << " -> " << h.executionNote;
-            }
-            ss << "\n";
+    if (!recentConversation.empty()) {
+        ss << "LỊCH SỬ HỘI THOẠI GẦN ĐÂY:\n";
+        size_t startIdx = recentConversation.size() > 8 ? (recentConversation.size() - 8) : 0;
+        for (size_t i = startIdx; i < recentConversation.size(); ++i) {
+            const auto& m = recentConversation[i];
+            ss << (m.role == "user" ? "Chủ máy: " : "Antigravity: ") << m.text << "\n";
         }
+        ss << "\n";
     }
 
-    if (stuckLoopWarning) {
-        ss << "CẢNH BÁO LẶP: Bạn vừa lặp lại cùng một thao tác nhiều lần mà màn hình không đổi. "
-           << "Hãy đổi hướng tiếp cận (ví dụ dùng open_app, open_url, vuốt cuộn, hoặc chạm vị trí khác), hoặc trả về action=\"fail\" nếu bị kẹt.\n";
+    ss << "YÊU CẦU HIỆN TẠI CỦA CHỦ MÁY:\n" << currentUserMessage << "\n\n";
+    ss << "LƯỢT SUY LUẬN: " << currentStep << "/" << maxSteps << "\n";
+
+    if (!currentTurnObservations.empty()) {
+        ss << "KẾT QUẢ CÔNG CỤ ĐÃ CHẠY TRONG YÊU CẦU NÀY:\n";
+        for (const auto& obs : currentTurnObservations) {
+            ss << "--- [Bước " << obs.stepIndex << ": " << obs.toolName << "(" << obs.argsSummary << ")] ---\n"
+               << obs.resultJsonOrText << "\n";
+        }
+        ss << "\n";
     }
 
-    ss << "Quan sát ảnh màn hình đính kèm và trả về JSON cho hành động duy nhất tiếp theo.";
+    if (stuckWarning) {
+        ss << "CẢNH BÁO: Bạn đang lặp lại cùng một thao tác. Hãy đổi hướng xử lý hoặc kết thúc bằng type=\"reply\" báo cáo kết quả hiện tại.\n";
+    }
+
+    ss << "Hãy trả về JSON object duy nhất tiếp theo (type=\"tool\" hoặc type=\"reply\").";
     return ss.str();
 }
 
@@ -703,7 +642,7 @@ std::string BuildGeminiRequestJson(
     root.Set("contents", std::move(contents));
 
     JsonValue genCfg = JsonValue::MakeObject();
-    genCfg.Set("temperature", JsonValue::MakeNumber(0.1));
+    genCfg.Set("temperature", JsonValue::MakeNumber(0.15));
     genCfg.Set("responseMimeType", JsonValue::MakeString("application/json"));
     root.Set("generationConfig", std::move(genCfg));
 
@@ -717,10 +656,9 @@ std::string BuildOpenAIRequestJson(
     const std::string& base64Jpeg) {
     JsonValue root = JsonValue::MakeObject();
     root.Set("model", JsonValue::MakeString(cfg.model));
-    root.Set("temperature", JsonValue::MakeNumber(0.1));
+    root.Set("temperature", JsonValue::MakeNumber(0.15));
 
     JsonValue messages = JsonValue::MakeArray();
-
     JsonValue sysMsg = JsonValue::MakeObject();
     sysMsg.Set("role", JsonValue::MakeString("system"));
     sysMsg.Set("content", JsonValue::MakeString(systemPrompt));
@@ -765,25 +703,25 @@ bool ExtractLlmTextFromProviderResponse(
 
     if (const JsonValue* errObj = root.Find("error")) {
         std::string msg = errObj->GetString("message", SerializeJson(*errObj));
-        outError = "Lỗi từ LLM API: " + msg;
+        outError = "Lỗi từ API: " + msg;
         return false;
     }
 
     if (provider == ProviderKind::Gemini) {
         const JsonValue* cands = root.Find("candidates");
         if (!cands || cands->type != JsonType::Array || cands->arrVal.empty()) {
-            outError = "Gemini không trả về candidates nào";
+            outError = "Gemini không trả về kết quả (kiểm tra Model ID hoặc hạn mức khóa API)";
             return false;
         }
         const JsonValue* content = cands->arrVal[0].Find("content");
         const JsonValue* parts = content ? content->Find("parts") : nullptr;
         if (!parts || parts->type != JsonType::Array || parts->arrVal.empty()) {
-            outError = "Gemini candidate thiếu content.parts";
+            outError = "Gemini phản hồi rỗng";
             return false;
         }
         for (const auto& part : parts->arrVal) {
             if (part.Find("thought") && part.GetBool("thought", false)) {
-                continue; // skip internal thinking part on Gemini 2.5+ thinking models
+                continue;
             }
             std::string txt = part.GetString("text");
             if (!txt.empty()) {
@@ -792,143 +730,111 @@ bool ExtractLlmTextFromProviderResponse(
             }
         }
         outModelText = parts->arrVal.back().GetString("text");
-        if (outModelText.empty()) {
-            outError = "Gemini trả về text rỗng";
-            return false;
-        }
-        return true;
+        return !outModelText.empty();
     } else {
         const JsonValue* choices = root.Find("choices");
         if (!choices || choices->type != JsonType::Array || choices->arrVal.empty()) {
-            outError = "OpenAI API không trả về choices";
+            outError = "API không trả về choices";
             return false;
         }
         const JsonValue* msg = choices->arrVal[0].Find("message");
         if (!msg) {
-            outError = "OpenAI choice thiếu message";
+            outError = "API thiếu trường message";
             return false;
         }
         outModelText = msg->GetString("content");
-        if (outModelText.empty()) {
-            outError = "OpenAI message.content rỗng";
-            return false;
-        }
-        return true;
+        return !outModelText.empty();
     }
 }
 
-bool ParseActionJson(
+bool ParseAgentTurnDecision(
     const std::string& rawModelText,
-    AgentAction& outAction,
+    AgentTurnDecision& outDecision,
     std::string& outError) {
     std::string candidate = ExtractFirstJsonObject(rawModelText);
     if (candidate.empty()) {
-        outError = "Không tìm thấy JSON object trong câu trả lời của model";
+        // Fallback: if model answered plain prose directly without JSON wrapper, treat as direct reply!
+        if (!rawModelText.empty()) {
+            outDecision = AgentTurnDecision{};
+            outDecision.isFinalReply = true;
+            outDecision.replyText = rawModelText;
+            return true;
+        }
+        outError = "Phản hồi trống";
         return false;
     }
 
     JsonValue obj;
-    std::string jsonErr;
-    if (!ParseJson(candidate, obj, jsonErr) || obj.type != JsonType::Object) {
-        outError = "Lỗi parse Action JSON: " + jsonErr;
+    std::string err;
+    if (!ParseJson(candidate, obj, err) || obj.type != JsonType::Object) {
+        outError = "Lỗi đọc JSON từ model: " + err;
         return false;
     }
 
-    AgentAction act;
-    act.thought = obj.GetString("thought");
-    act.text = obj.GetString("text");
-    act.submit = obj.GetBool("submit", false);
-    act.bundleId = obj.GetString("bundle_id");
-    act.url = obj.GetString("url");
-    act.key = ToLowerAscii(obj.GetString("key"));
-    act.result = obj.GetString("result");
+    AgentTurnDecision d;
+    d.thought = obj.GetString("thought");
+    d.statusLabel = obj.GetString("status");
+    std::string t = ToLowerAscii(obj.GetString("type"));
 
-    std::string name = ToLowerAscii(obj.GetString("action"));
-    if (name == "tap" || name == "click") {
-        act.type = ActionType::Tap;
-        if (!obj.Find("x") || !obj.Find("y") ||
-            !NormalizeCoord1000(obj.GetNumber("x", NAN), obj.GetNumber("y", NAN), act.start)) {
-            outError = "Action tap thiếu hoặc sai tọa độ (x, y)";
+    if (t == "reply" || (!obj.Find("tool") && obj.Find("reply"))) {
+        d.isFinalReply = true;
+        d.replyText = obj.GetString("reply");
+        if (d.replyText.empty()) d.replyText = d.thought;
+        if (d.replyText.empty()) {
+            outError = "Câu trả lời rỗng";
             return false;
         }
-    } else if (name == "double_tap" || name == "doubletap") {
-        act.type = ActionType::DoubleTap;
-        if (!obj.Find("x") || !obj.Find("y") ||
-            !NormalizeCoord1000(obj.GetNumber("x", NAN), obj.GetNumber("y", NAN), act.start)) {
-            outError = "Action double_tap thiếu hoặc sai tọa độ (x, y)";
-            return false;
+        outDecision = std::move(d);
+        return true;
+    }
+
+    d.isFinalReply = false;
+    d.toolName = ToLowerAscii(obj.GetString("tool"));
+    if (d.toolName.empty()) {
+        outError = "Thiếu tên tool trong JSON";
+        return false;
+    }
+
+    if (const JsonValue* a = obj.Find("args")) {
+        if (a->type == JsonType::Object) {
+            d.toolArgs = *a;
+        } else {
+            d.toolArgs = JsonValue::MakeObject();
         }
-    } else if (name == "long_press" || name == "longpress") {
-        act.type = ActionType::LongPress;
-        if (!obj.Find("x") || !obj.Find("y") ||
-            !NormalizeCoord1000(obj.GetNumber("x", NAN), obj.GetNumber("y", NAN), act.start)) {
-            outError = "Action long_press thiếu hoặc sai tọa độ (x, y)";
-            return false;
-        }
-        act.durationMs = std::clamp(static_cast<int>(obj.GetNumber("duration_ms", 900.0)), 200, 4000);
-    } else if (name == "swipe" || name == "scroll" || name == "drag") {
-        act.type = ActionType::Swipe;
-        if (!obj.Find("x") || !obj.Find("y") || !obj.Find("x2") || !obj.Find("y2") ||
-            !NormalizeCoord1000(obj.GetNumber("x", NAN), obj.GetNumber("y", NAN), act.start) ||
-            !NormalizeCoord1000(obj.GetNumber("x2", NAN), obj.GetNumber("y2", NAN), act.end)) {
-            outError = "Action swipe thiếu hoặc sai tọa độ (x, y, x2, y2)";
-            return false;
-        }
-        act.durationMs = std::clamp(static_cast<int>(obj.GetNumber("duration_ms", 360.0)), 80, 3000);
-    } else if (name == "type_text" || name == "type" || name == "input") {
-        act.type = ActionType::TypeText;
-        if (act.text.empty()) {
-            outError = "Action type_text có chuỗi text rỗng";
-            return false;
-        }
-    } else if (name == "clear_text" || name == "clear") {
-        act.type = ActionType::ClearText;
-    } else if (name == "press_key" || name == "key") {
-        act.type = ActionType::PressKey;
-        if (act.key.empty()) {
-            outError = "Action press_key thiếu trường key";
-            return false;
-        }
-    } else if (name == "open_app" || name == "launch_app") {
-        act.type = ActionType::OpenApp;
-        if (act.bundleId.empty() && act.text.empty()) {
-            outError = "Action open_app cần bundle_id hoặc text (tên app)";
-            return false;
-        }
-    } else if (name == "open_url") {
-        act.type = ActionType::OpenUrl;
-        if (act.url.empty()) {
-            outError = "Action open_url thiếu trường url";
-            return false;
-        }
-    } else if (name == "home") {
-        act.type = ActionType::Home;
-    } else if (name == "wait" || name == "sleep") {
-        act.type = ActionType::Wait;
-        act.durationMs = std::clamp(static_cast<int>(obj.GetNumber("duration_ms", 1500.0)), 200, 10000);
-    } else if (name == "done" || name == "finish" || name == "complete") {
-        act.type = ActionType::Done;
-        if (act.result.empty()) act.result = act.thought;
-    } else if (name == "fail" || name == "error" || name == "abort") {
-        act.type = ActionType::Fail;
-        if (act.result.empty()) act.result = act.thought;
     } else {
-        outError = "Action không xác định: '" + name + "'";
-        return false;
+        d.toolArgs = JsonValue::MakeObject();
     }
 
-    outAction = std::move(act);
+    if (d.statusLabel.empty()) {
+        d.statusLabel = "Đang chạy " + d.toolName + "...";
+    }
+    outDecision = std::move(d);
     return true;
 }
 
+std::string StripMarkdownForSpeech(const std::string& markdownText) {
+    std::string out;
+    out.reserve(markdownText.size());
+    bool inCodeBlock = false;
+    for (size_t i = 0; i < markdownText.size(); ++i) {
+        if (i + 2 < markdownText.size() &&
+            markdownText[i] == '`' && markdownText[i + 1] == '`' && markdownText[i + 2] == '`') {
+            inCodeBlock = !inCodeBlock;
+            i += 2;
+            continue;
+        }
+        if (inCodeBlock) continue;
+        char c = markdownText[i];
+        if (c == '*' || c == '`' || c == '#' || c == '_') continue;
+        out.push_back(c);
+    }
+    return out;
+}
+
 bool IsRepeatedStuckLoop(const std::vector<std::string>& recentFingerprints, int threshold) {
-    if (threshold < 2 || static_cast<int>(recentFingerprints.size()) < threshold) {
-        return false;
-    }
+    if (threshold < 2 || static_cast<int>(recentFingerprints.size()) < threshold) return false;
     const std::string& last = recentFingerprints.back();
-    if (last.empty() || last.rfind("wait", 0) == 0) {
-        return false;
-    }
+    if (last.empty()) return false;
     for (int i = 1; i < threshold; ++i) {
         if (recentFingerprints[recentFingerprints.size() - 1 - static_cast<size_t>(i)] != last) {
             return false;

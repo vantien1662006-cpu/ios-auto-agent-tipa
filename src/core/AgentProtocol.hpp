@@ -3,13 +3,13 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace autoagent::core {
 
 // ---------------------------------------------------------------------------
-// Minimal RFC-8259 JSON Value & Parser/Serializer (UTF-8 & Vietnamese safe)
+// RFC-8259 JSON Value & Parser/Serializer (UTF-8 & Vietnamese safe)
 // ---------------------------------------------------------------------------
 enum class JsonType {
     Null,
@@ -122,7 +122,7 @@ std::string SerializeJson(const JsonValue& value);
 std::string ExtractFirstJsonObject(const std::string& rawText);
 
 // ---------------------------------------------------------------------------
-// Agent Configuration & Action Model
+// Configuration & Coordinate Helpers
 // ---------------------------------------------------------------------------
 enum class ProviderKind {
     Gemini,
@@ -134,79 +134,71 @@ struct AgentConfig {
     std::string apiKey;
     std::string model = "gemini-2.5-flash";
     std::string baseUrl = "https://generativelanguage.googleapis.com";
-    int maxSteps = 25;
-    int stepDelayMs = 1100;
+    int maxSteps = 18;
+    int stepDelayMs = 950;
     double captureScale = 0.50;
     double jpegQuality = 0.72;
-    std::string telegramBotToken;
-    std::string telegramChatId;
+    bool voiceReplyEnabled = true;
 
     JsonValue ToJson(bool maskSecrets = false) const;
     static AgentConfig FromJson(const JsonValue& obj, const AgentConfig& previous);
     static AgentConfig FromJson(const JsonValue& obj);
 };
 
-enum class ActionType {
-    Tap,
-    DoubleTap,
-    LongPress,
-    Swipe,
-    TypeText,
-    ClearText,
-    PressKey,
-    OpenApp,
-    OpenUrl,
-    Home,
-    Wait,
-    Done,
-    Fail
-};
-
 struct NormalizedPoint {
-    double norm1000X = 500.0; // [0..1000]
-    double norm1000Y = 500.0; // [0..1000]
-    double unitX = 0.5;       // [0..1] physical LCD digitizer space
-    double unitY = 0.5;       // [0..1] physical LCD digitizer space
+    double norm1000X = 500.0;
+    double norm1000Y = 500.0;
+    double unitX = 0.5;
+    double unitY = 0.5;
 };
 
-struct AgentAction {
-    ActionType type = ActionType::Fail;
-    std::string thought;
-    NormalizedPoint start;
-    NormalizedPoint end;
-    int durationMs = 350;
-    std::string text;
-    bool submit = false;
-    std::string bundleId;
-    std::string url;
-    std::string key;
-    std::string result;
-
-    std::string ActionName() const;
-    std::string Fingerprint() const;
-};
-
-struct StepRecord {
-    int stepIndex = 0;
-    std::string actionSummary;
-    std::string thought;
-    std::string executionNote;
-};
-
-// Coordinate conversion: [0..1000] Vision LLM space -> safe clamped [0.002..0.998] HID digitizer unit space.
-// Coordinate system: top-left origin (0, 0) = top-left physical LCD; +X right, +Y down.
 bool NormalizeCoord1000(double rawX1000, double rawY1000, NormalizedPoint& outPt);
 
-std::string BuildSystemPrompt(const std::string& installedAppsCatalog);
+// ---------------------------------------------------------------------------
+// Conversational Multi-Tool Chat Agent Protocol
+// ---------------------------------------------------------------------------
+struct ChatTurnMessage {
+    std::string role; // "user" | "assistant"
+    std::string text;
+};
 
-std::string BuildUserTurnPrompt(
-    const std::string& goal,
+struct ToolObservation {
+    int stepIndex = 0;
+    std::string toolName;
+    std::string argsSummary;
+    std::string resultJsonOrText;
+    std::string attachedBase64Jpeg; // Non-empty when a screen capture was produced
+};
+
+struct AgentTurnDecision {
+    bool isFinalReply = false;
+    std::string thought;
+    std::string statusLabel; // Short Vietnamese status badge for UI, e.g. "Đang quét tiến trình & dylib..."
+    std::string replyText;   // Populated when isFinalReply == true
+    std::string toolName;    // Populated when isFinalReply == false
+    JsonValue toolArgs;      // Object of arguments for toolName
+};
+
+struct SkillSummaryItem {
+    std::string fileName;
+    std::string firstLineSummary;
+};
+
+struct CustomMdContext {
+    std::string geminiMdContent;
+    std::vector<std::pair<std::string, std::string>> activeRules; // (filename, content)
+    std::vector<SkillSummaryItem> availableSkills;
+};
+
+std::string BuildChatAgentSystemPrompt(const CustomMdContext& mdCtx = CustomMdContext{});
+
+std::string BuildAgentStepPrompt(
+    const std::vector<ChatTurnMessage>& recentConversation,
+    const std::string& currentUserMessage,
+    const std::vector<ToolObservation>& currentTurnObservations,
     int currentStep,
     int maxSteps,
-    int screenWidthPx,
-    int screenHeightPx,
-    const std::vector<StepRecord>& history,
-    bool stuckLoopWarning);
+    bool stuckWarning);
 
 std::string BuildGeminiEndpointUrl(const AgentConfig& cfg);
 std::string BuildOpenAIEndpointUrl(const AgentConfig& cfg);
@@ -229,11 +221,12 @@ bool ExtractLlmTextFromProviderResponse(
     std::string& outModelText,
     std::string& outError);
 
-bool ParseActionJson(
+bool ParseAgentTurnDecision(
     const std::string& rawModelText,
-    AgentAction& outAction,
+    AgentTurnDecision& outDecision,
     std::string& outError);
 
+std::string StripMarkdownForSpeech(const std::string& markdownText);
 bool IsRepeatedStuckLoop(const std::vector<std::string>& recentFingerprints, int threshold = 3);
 
 } // namespace autoagent::core
