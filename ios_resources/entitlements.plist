@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>com.vxnqr.autoagent</string>
+    <key>platform-application</key>
+    <true/>
+    <key>com.apple.private.persona-mgmt</key>
+    <true/>
+    <key>com.apple.private.kernel.jetsam</key>
+    <true/>
+    <key>com.apple.private.memorystatus</key>
+    <true/>
+    <key>com.apple.private.security.no-container</key>
+    <true/>
+    <key>com.apple.private.security.container-manager</key>
+    <true/>
+    <key>com.apple.private.security.storage-exempt.heritable</key>
+    <true/>
+    <key>com.apple.private.security.storage.AppBundles</key>
+    <true/>
+    <key>com.apple.private.security.storage.AppDataContainers</key>
+    <true/>
+    <key>com.apple.private.MobileContainerManager.allowed</key>
+    <true/>
+
+    <!-- Global CARenderServer & IOSurface Display Capture (iOS 16.6.1) -->
+    <key>com.apple.QuartzCore.cache-asynchronous</key>
+    <true/>
+    <key>com.apple.QuartzCore.displayable-context</key>
+    <true/>
+    <key>com.apple.QuartzCore.global-capture</key>
+    <true/>
+    <key>com.apple.QuartzCore.secure-capture</key>
+    <true/>
+    <key>com.apple.QuartzCore.secure-mode</key>
+    <true/>
+    <key>com.apple.QuartzCore.system-layers</key>
+    <true/>
+    <key>com.apple.private.IOSurface.protected-access</key>
+    <true/>
+    <key>com.apple.private.allow-explicit-graphics-priority</key>
+    <true/>
+
+    <!-- Global IOHIDEvent Touch, Keyboard & Volume Kill-Switch Monitor -->
+    <key>com.apple.private.hid.client.event-dispatch</key>
+    <true/>
+    <key>com.apple.private.hid.client.event-filter</key>
+    <true/>
+    <key>com.apple.private.hid.client.event-monitor</key>
+    <true/>
+    <key>com.apple.private.hid.client.service-protected</key>
+    <true/>
+    <key>com.apple.private.hid.manager.client</key>
+    <true/>
+    <key>com.apple.backboard.client</key>
+    <true/>
+
+    <!-- Background Clipboard / Paste for Unicode & Vietnamese Input -->
+    <key>com.apple.Pasteboard.background-access</key>
+    <true/>
+    <key>com.apple.Pasteboard.paste-unchecked</key>
+    <true/>
+    <key>com.apple.Pasteboard.originating-bundle-id-query</key>
+    <true/>
+
+    <!-- App & Deep-Link Launching -->
+    <key>com.apple.springboard.launchapplications</key>
+    <true/>
+    <key>com.apple.springboard.launchapplicationswithoptions</key>
+    <true/>
+    <key>com.apple.springboard.opensensitiveurl</key>
+    <true/>
+    <key>com.apple.springboard.openurlswhenlocked</key>
+    <true/>
+    <key>com.apple.backboardd.launchapplications</key>
+    <true/>
+    <key>com.apple.frontboard.launchapplications</key>
+    <true/>
+
+    <!-- Required IOKit User Client Exemptions under platform-application on iOS 16 -->
+    <key>com.apple.security.iokit-user-client-class</key>
+    <array>
+        <string>AGXCommandQueue</string>
+        <string>AGXDevice</string>
+        <string>AGXDeviceUserClient</string>
+        <string>AGXGLContext</string>
+        <string>AGXSharedUserClient</string>
+        <string>AppleJPEGDriverUserClient</string>
+        <string>IOAccelContext</string>
+        <string>IOAccelContext2</string>
+        <string>IOAccelDevice</string>
+        <string>IOAccelDevice2</string>
+        <string>IOAccelSharedUserClient</string>
+        <string>IOAccelSharedUserClient2</string>
+        <string>IOAccelSubmitter2</string>
+        <string>IOGPUDeviceUserClient</string>
+        <string>IOHIDEventServiceFastPathUserClient</string>
+        <string>IOHIDLibUserClient</string>
+        <string>IOMobileFramebufferUserClient</string>
+        <string>IOSurfaceAcceleratorClient</string>
+        <string>IOSurfaceRootUserClient</string>
+        <string>RootDomainUserClient</string>
+    </array>
+</dict>
+</plist>
