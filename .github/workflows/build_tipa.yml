@@ -5,6 +5,9 @@ on:
     branches: [ "**" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ios-tipa:
     runs-on: macos-latest
@@ -37,3 +40,12 @@ jobs:
             dist/AutoAgent.tipa
             dist/AutoAgent.ipa
           if-no-files-found: error
+
+      - name: Publish Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: AutoAgent v1.0.0 (iOS 15.0 - 16.6.1 TrollStore)
+          files: |
+            dist/AutoAgent.tipa
+            dist/AutoAgent.ipa
