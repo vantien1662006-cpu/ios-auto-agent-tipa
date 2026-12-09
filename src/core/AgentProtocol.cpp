@@ -587,6 +587,16 @@ std::string BuildAgentStepPrompt(
 }
 
 std::string BuildGeminiEndpointUrl(const AgentConfig& cfg) {
+    const bool isVertexExpressKey = (cfg.apiKey.rfind("AQ.", 0) == 0) ||
+                                    (cfg.baseUrl.find("aiplatform.googleapis.com") != std::string::npos);
+    if (isVertexExpressKey) {
+        std::string vBase = "https://aiplatform.googleapis.com";
+        if (!cfg.baseUrl.empty() && cfg.baseUrl.find("generativelanguage.googleapis.com") == std::string::npos) {
+            vBase = TrimTrailingSlash(cfg.baseUrl);
+        }
+        return vBase + "/v1beta1/publishers/google/models/" + cfg.model + ":generateContent?key=" + cfg.apiKey;
+    }
+
     std::string base = TrimTrailingSlash(cfg.baseUrl.empty()
                                              ? "https://generativelanguage.googleapis.com"
                                              : cfg.baseUrl);
@@ -617,7 +627,7 @@ std::string BuildGeminiRequestJson(
     sysTextPart.Set("text", JsonValue::MakeString(systemPrompt));
     sysParts.Push(std::move(sysTextPart));
     sysInst.Set("parts", std::move(sysParts));
-    root.Set("system_instruction", std::move(sysInst));
+    root.Set("systemInstruction", std::move(sysInst));
 
     JsonValue contents = JsonValue::MakeArray();
     JsonValue userContent = JsonValue::MakeObject();
@@ -631,9 +641,9 @@ std::string BuildGeminiRequestJson(
     if (!base64Jpeg.empty()) {
         JsonValue imgPart = JsonValue::MakeObject();
         JsonValue inlineData = JsonValue::MakeObject();
-        inlineData.Set("mime_type", JsonValue::MakeString("image/jpeg"));
+        inlineData.Set("mimeType", JsonValue::MakeString("image/jpeg"));
         inlineData.Set("data", JsonValue::MakeString(base64Jpeg));
-        imgPart.Set("inline_data", std::move(inlineData));
+        imgPart.Set("inlineData", std::move(inlineData));
         parts.Push(std::move(imgPart));
     }
 

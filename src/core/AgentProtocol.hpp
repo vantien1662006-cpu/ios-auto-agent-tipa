@@ -132,7 +132,7 @@ enum class ProviderKind {
 struct AgentConfig {
     ProviderKind provider = ProviderKind::Gemini;
     std::string apiKey;
-    std::string model = "gemini-2.5-flash";
+    std::string model = "gemini-4-carbon";
     std::string baseUrl = "https://generativelanguage.googleapis.com";
     int maxSteps = 18;
     int stepDelayMs = 950;
