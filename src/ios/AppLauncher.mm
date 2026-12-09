@@ -14,6 +14,8 @@
 - (NSString*)itemName;
 - (NSString*)applicationType;
 - (NSArray<NSString*>*)appTags;
+- (NSURL*)bundleURL;
+- (NSURL*)dataContainerURL;
 - (BOOL)restricted;
 @end
 
@@ -82,7 +84,9 @@ const std::unordered_set<std::string>& AllowedSystemAppleApps() {
         "com.apple.VoiceMemos",
         "com.apple.Health",
         "com.apple.Passbook",
-        "com.opa334.TrollStore"
+        "com.apple.mobilephone",
+        "com.opa334.TrollStore",
+        "com.tigisoftware.Filza"
     };
     return kAllow;
 }
@@ -96,7 +100,9 @@ std::string ResolveCommonAlias(const std::string& foldedQuery) {
     if (foldedQuery == "photos" || foldedQuery == "anh") return "com.apple.mobileslideshow";
     if (foldedQuery == "files" || foldedQuery == "tep") return "com.apple.DocumentsApp";
     if (foldedQuery == "shortcuts" || foldedQuery == "phim tat") return "com.apple.shortcuts";
+    if (foldedQuery == "phone" || foldedQuery == "dien thoai") return "com.apple.mobilephone";
     if (foldedQuery == "trollstore") return "com.opa334.TrollStore";
+    if (foldedQuery == "filza") return "com.tigisoftware.Filza";
     return "";
 }
 
@@ -126,13 +132,17 @@ std::vector<InstalledAppInfo> AppLauncher::ListVisibleApps() {
 
             NSString* appType = [proxy respondsToSelector:@selector(applicationType)] ? [proxy applicationType] : @"";
             bool isUser = [appType isEqualToString:@"User"];
+            bool isAppleSystem = (bid.rfind("com.apple.", 0) == 0);
+            bool isTrollStoreSystem = (!isUser && !isAppleSystem);
 
             if ([proxy respondsToSelector:@selector(appTags)]) {
                 NSArray<NSString*>* tags = [proxy appTags];
-                if ([tags containsObject:@"hidden"]) continue;
+                if (isAppleSystem && [tags containsObject:@"hidden"]) continue;
             }
 
-            if (!isUser && sysAllow.find(bid) == sysAllow.end()) {
+            // Keep all User apps, ALL non-Apple System apps (TrollStore apps like Filza, TrollFools, KSign, CopyLog...),
+            // and allowlisted visible Apple system apps.
+            if (!isUser && isAppleSystem && sysAllow.find(bid) == sysAllow.end()) {
                 continue;
             }
 
@@ -145,12 +155,24 @@ std::vector<InstalledAppInfo> AppLauncher::ListVisibleApps() {
             }
             std::string name = (nameNs && nameNs.length > 0) ? std::string([nameNs UTF8String]) : bid;
 
-            result.push_back(InstalledAppInfo{name, bid, isUser});
+            std::string bPath, dPath;
+            if ([proxy respondsToSelector:@selector(bundleURL)]) {
+                NSURL* u = [proxy bundleURL];
+                if (u != nil && u.path != nil) bPath = [u.path UTF8String] ?: "";
+            }
+            if ([proxy respondsToSelector:@selector(dataContainerURL)]) {
+                NSURL* u = [proxy dataContainerURL];
+                if (u != nil && u.path != nil) dPath = [u.path UTF8String] ?: "";
+            }
+
+            result.push_back(InstalledAppInfo{name, bid, bPath, dPath, isUser, isTrollStoreSystem});
         }
     }
 
     std::sort(result.begin(), result.end(), [](const InstalledAppInfo& a, const InstalledAppInfo& b) {
-        if (a.isUserApp != b.isUserApp) return a.isUserApp > b.isUserApp;
+        bool aNonApple = (a.isUserApp || a.isTrollStoreSystemApp);
+        bool bNonApple = (b.isUserApp || b.isTrollStoreSystemApp);
+        if (aNonApple != bNonApple) return aNonApple > bNonApple;
         return a.displayName < b.displayName;
     });
     return result;
@@ -161,9 +183,43 @@ std::string AppLauncher::BuildCompactCatalogText(size_t maxEntries) {
     std::ostringstream ss;
     size_t count = std::min(maxEntries, apps.size());
     for (size_t i = 0; i < count; ++i) {
-        ss << "- " << apps[i].displayName << " -> " << apps[i].bundleId << "\n";
+        ss << "- " << apps[i].displayName << " -> " << apps[i].bundleId;
+        if (apps[i].isTrollStoreSystemApp) ss << " [TrollStore/System]";
+        ss << "\n";
     }
     return ss.str();
+}
+
+bool AppLauncher::FindAppInfo(const std::string& query, InstalledAppInfo& outInfo) {
+    if (query.empty()) return false;
+    auto apps = ListVisibleApps();
+    std::string qFold = NormalizeStdFold(query);
+    std::string aliasBid = ResolveCommonAlias(qFold);
+    std::string qCompact = CompactAlnum(qFold);
+
+    for (const auto& app : apps) {
+        if (app.bundleId == query || (!aliasBid.empty() && app.bundleId == aliasBid)) {
+            outInfo = app;
+            return true;
+        }
+        std::string nFold = NormalizeStdFold(app.displayName);
+        std::string bFold = NormalizeStdFold(app.bundleId);
+        if (nFold == qFold || bFold == qFold || (!qCompact.empty() && CompactAlnum(nFold) == qCompact)) {
+            outInfo = app;
+            return true;
+        }
+    }
+    for (const auto& app : apps) {
+        std::string nFold = NormalizeStdFold(app.displayName);
+        std::string bFold = NormalizeStdFold(app.bundleId);
+        if (nFold.find(qFold) != std::string::npos || bFold.find(qFold) != std::string::npos ||
+            (!qCompact.empty() && (CompactAlnum(nFold).find(qCompact) != std::string::npos ||
+                                   CompactAlnum(bFold).find(qCompact) != std::string::npos))) {
+            outInfo = app;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool AppLauncher::LaunchApp(

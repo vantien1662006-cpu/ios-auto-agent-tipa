@@ -8,13 +8,17 @@ namespace autoagent::ios {
 struct InstalledAppInfo {
     std::string displayName;
     std::string bundleId;
+    std::string bundlePath;
+    std::string dataContainerPath;
     bool isUserApp = false;
+    bool isTrollStoreSystemApp = false;
 };
 
 class AppLauncher {
 public:
     static std::vector<InstalledAppInfo> ListVisibleApps();
-    static std::string BuildCompactCatalogText(size_t maxEntries = 80);
+    static std::string BuildCompactCatalogText(size_t maxEntries = 180);
+    static bool FindAppInfo(const std::string& query, InstalledAppInfo& outInfo);
 
     // Launches by exact bundleId or fuzzy displayName/alias; writes resolved bundleId to outResolvedBundleId
     static bool LaunchApp(

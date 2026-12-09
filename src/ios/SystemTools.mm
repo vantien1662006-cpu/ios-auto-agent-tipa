@@ -264,17 +264,21 @@ JsonValue RunSystemAudit() {
                 for (id raw in all) {
                     id<AgyAuditAppProxyProto> p = raw;
                     if (![p respondsToSelector:@selector(applicationType)]) continue;
-                    if (![[p applicationType] isEqualToString:@"User"]) continue;
-                    ++totalUserApps;
+                    NSString* bid = [p applicationIdentifier] ?: @"";
+                    if (bid.length == 0) continue;
+                    BOOL isUser = [[p applicationType] isEqualToString:@"User"];
+                    BOOL isAppleSys = [bid hasPrefix:@"com.apple."];
+                    if (!isUser && isAppleSys) continue;
+                    if (isUser) ++totalUserApps;
 
                     NSString* signer = [p respondsToSelector:@selector(signerIdentity)] ? ([p signerIdentity] ?: @"") : @"";
                     BOOL isAppStoreSigned = [signer containsString:@"Apple iPhone OS Application Signing"];
-                    if (!isAppStoreSigned) {
+                    if (!isAppStoreSigned || !isUser) {
                         JsonValue item = JsonValue::MakeObject();
-                        NSString* bid = [p applicationIdentifier] ?: @"";
                         NSString* name = [p respondsToSelector:@selector(localizedName)] ? ([p localizedName] ?: bid) : bid;
                         item.Set("name", JsonValue::MakeString([name UTF8String]));
                         item.Set("bundle_id", JsonValue::MakeString([bid UTF8String]));
+                        item.Set("install_mode", JsonValue::MakeString(isUser ? "User" : "System (TrollStore)"));
                         item.Set("signer", JsonValue::MakeString(signer.length > 0 ? [signer UTF8String] : "Unsigned / CoreTrust (TrollStore)"));
                         sideloadedApps.Push(std::move(item));
                     }
@@ -806,6 +810,36 @@ int ExtractFirstPercentageOrInt(const std::string& s) {
     return val;
 }
 
+bool IsProtectedReadOnlyRootFsPath(const std::string& path) {
+    if (path.empty() || path[0] != '/') return true;
+    const char* kBlockedPrefixes[] = {
+        "/System/", "/sbin/", "/usr/sbin/", "/usr/bin/", "/bin/", "/dev/", "/cores/"
+    };
+    for (const char* p : kBlockedPrefixes) {
+        if (path.rfind(p, 0) == 0 || path == std::string(p).substr(0, std::strlen(p) - 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OpenPathInFilza(const std::string& fsPath, std::string& outUrlUsed, std::string& outErr) {
+    @autoreleasepool {
+        std::string clean = fsPath.empty() ? "/var/mobile" : fsPath;
+        if (clean[0] != '/') clean = "/" + clean;
+        NSString* nsPath = [NSString stringWithUTF8String:clean.c_str()] ?: @"/var/mobile";
+        NSMutableCharacterSet* allowed = [[NSCharacterSet URLPathAllowedCharacterSet] mutableCopy];
+        [allowed addCharactersInString:@"/"];
+        NSString* encPath = [nsPath stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: nsPath;
+        outUrlUsed = std::string("filza://view") + ([encPath UTF8String] ?: "/var/mobile");
+        if (AppLauncher::OpenUrlString(outUrlUsed, outErr)) {
+            return true;
+        }
+        std::string bid;
+        return AppLauncher::LaunchApp("com.tigisoftware.Filza", "Filza", bid, outErr);
+    }
+}
+
 } // namespace
 
 std::string SystemToolsExecutor::BuildLiveSystemSnapshot() {
@@ -1288,12 +1322,308 @@ ToolExecutionOutput SystemToolsExecutor::ExecuteTool(
             if (d == nil) {
                 r.Set("ok", JsonValue::MakeBool(false));
                 r.Set("error", JsonValue::MakeString("Không thể đọc file: " + fpath));
+            } else if (d.length >= 8 && std::memcmp(d.bytes, "bplist00", 8) == 0) {
+                // Auto-decode binary .plist into clean XML plist text just like Filza Plist Viewer!
+                NSPropertyListFormat fmt = NSPropertyListBinaryFormat_v1_0;
+                NSError* pErr = nil;
+                id plistObj = [NSPropertyListSerialization propertyListWithData:d
+                                                                        options:NSPropertyListImmutable
+                                                                         format:&fmt
+                                                                          error:&pErr];
+                NSData* xmlData = plistObj
+                                      ? [NSPropertyListSerialization dataWithPropertyList:plistObj
+                                                                                   format:NSPropertyListXMLFormat_v1_0
+                                                                                  options:0
+                                                                                    error:&pErr]
+                                      : nil;
+                if (xmlData != nil) {
+                    size_t cap = std::min<size_t>(xmlData.length, 24000);
+                    std::string content(static_cast<const char*>(xmlData.bytes), cap);
+                    r.Set("ok", JsonValue::MakeBool(true));
+                    r.Set("format", JsonValue::MakeString("binary_plist_decoded_to_xml"));
+                    r.Set("size", JsonValue::MakeNumber(static_cast<double>(d.length)));
+                    r.Set("content", JsonValue::MakeString(content));
+                } else {
+                    r.Set("ok", JsonValue::MakeBool(false));
+                    r.Set("error", JsonValue::MakeString("Không giải mã được binary plist"));
+                }
             } else {
-                size_t cap = std::min<size_t>(d.length, 12000);
-                std::string content(static_cast<const char*>(d.bytes), cap);
+                size_t offset = static_cast<size_t>(std::max(0.0, args.GetNumber("offset", 0.0)));
+                if (offset > d.length) offset = d.length;
+                size_t cap = std::min<size_t>(d.length - offset, 24000);
+                std::string content(static_cast<const char*>(d.bytes) + offset, cap);
                 r.Set("ok", JsonValue::MakeBool(true));
                 r.Set("size", JsonValue::MakeNumber(static_cast<double>(d.length)));
+                r.Set("truncated", JsonValue::MakeBool((offset + cap) < d.length));
                 r.Set("content", JsonValue::MakeString(content));
+            }
+        }
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "app_paths") {
+        std::string q = args.GetString("query", args.GetString("bundle_id", args.GetString("app")));
+        bool openFilza = args.GetBool("open_filza", false);
+        InstalledAppInfo info;
+        JsonValue r = JsonValue::MakeObject();
+        if (!AppLauncher::FindAppInfo(q, info)) {
+            r.Set("ok", JsonValue::MakeBool(false));
+            r.Set("error", JsonValue::MakeString("Không tìm thấy ứng dụng: " + q));
+        } else {
+            r.Set("ok", JsonValue::MakeBool(true));
+            r.Set("name", JsonValue::MakeString(info.displayName));
+            r.Set("bundle_id", JsonValue::MakeString(info.bundleId));
+            r.Set("bundle_path", JsonValue::MakeString(info.bundlePath));
+            r.Set("data_container_path", JsonValue::MakeString(info.dataContainerPath));
+            r.Set("install_type", JsonValue::MakeString(info.isTrollStoreSystemApp ? "TrollStore/System" : (info.isUserApp ? "User" : "AppleSystem")));
+            if (openFilza) {
+                std::string targetDir = !info.dataContainerPath.empty() ? info.dataContainerPath : info.bundlePath;
+                std::string urlUsed, fErr;
+                r.Set("opened_in_filza", JsonValue::MakeBool(OpenPathInFilza(targetDir, urlUsed, fErr)));
+            }
+        }
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "open_in_filza" || toolName == "filza_open") {
+        std::string path = args.GetString("path", "/var/mobile");
+        std::string urlUsed, err;
+        bool ok = OpenPathInFilza(path, urlUsed, err);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("path", JsonValue::MakeString(path));
+        r.Set("filza_url", JsonValue::MakeString(urlUsed));
+        if (!ok) r.Set("error", JsonValue::MakeString(err));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "search_files") {
+        std::string rootPath = args.GetString("path", "/var/mobile");
+        std::string pattern = args.GetString("pattern", args.GetString("query"));
+        std::string mode = FoldVietnameseAscii(args.GetString("mode", "name"));
+        JsonValue r = JsonValue::MakeObject();
+        if (pattern.empty()) {
+            r.Set("ok", JsonValue::MakeBool(false));
+            r.Set("error", JsonValue::MakeString("Thiếu pattern cần tìm"));
+            out.resultJsonOrText = SerializeJson(r);
+            return out;
+        }
+        @autoreleasepool {
+            NSString* nsRoot = [NSString stringWithUTF8String:rootPath.c_str()];
+            NSString* nsPat = [[NSString stringWithUTF8String:pattern.c_str()] lowercaseString] ?: @"";
+            NSFileManager* fm = [NSFileManager defaultManager];
+            NSDirectoryEnumerator* enumerator = nsRoot ? [fm enumeratorAtPath:nsRoot] : nil;
+            if (enumerator == nil) {
+                r.Set("ok", JsonValue::MakeBool(false));
+                r.Set("error", JsonValue::MakeString("Không mở được thư mục: " + rootPath));
+            } else {
+                JsonValue matches = JsonValue::MakeArray();
+                int scanned = 0;
+                int found = 0;
+                NSString* rel = nil;
+                while ((rel = [enumerator nextObject]) != nil) {
+                    if (abortFlag.load(std::memory_order_acquire)) break;
+                    if (++scanned > 2000 || found >= 60) break;
+                    if (enumerator.level > 6) {
+                        [enumerator skipDescendants];
+                        continue;
+                    }
+                    NSString* full = [nsRoot stringByAppendingPathComponent:rel];
+                    if (mode == "content") {
+                        NSDictionary* attrs = enumerator.fileAttributes;
+                        if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+                        if ([attrs fileSize] > 1024 * 1024) continue;
+                        NSData* d = [NSData dataWithContentsOfFile:full];
+                        if (d == nil || (d.length >= 8 && std::memcmp(d.bytes, "bplist00", 8) == 0)) continue;
+                        NSString* text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+                        if (text != nil && [[text lowercaseString] containsString:nsPat]) {
+                            matches.Push(JsonValue::MakeString([full UTF8String]));
+                            ++found;
+                        }
+                    } else {
+                        if ([[rel lowercaseString] containsString:nsPat]) {
+                            matches.Push(JsonValue::MakeString([full UTF8String]));
+                            ++found;
+                        }
+                    }
+                }
+                r.Set("ok", JsonValue::MakeBool(true));
+                r.Set("scanned_entries", JsonValue::MakeNumber(scanned));
+                r.Set("matches", std::move(matches));
+            }
+        }
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "write_file") {
+        std::string fpath = args.GetString("path");
+        std::string content = args.GetString("content");
+        bool keepBackup = args.GetBool("backup", true);
+        JsonValue r = JsonValue::MakeObject();
+        if (IsProtectedReadOnlyRootFsPath(fpath)) {
+            r.Set("ok", JsonValue::MakeBool(false));
+            r.Set("error", JsonValue::MakeString("Đường dẫn thuộc phân vùng hệ thống chỉ đọc SSV của iOS 16: " + fpath));
+            out.resultJsonOrText = SerializeJson(r);
+            return out;
+        }
+        @autoreleasepool {
+            NSString* nsPath = [NSString stringWithUTF8String:fpath.c_str()];
+            NSFileManager* fm = [NSFileManager defaultManager];
+            NSString* parentDir = [nsPath stringByDeletingLastPathComponent];
+            if (parentDir.length > 0) {
+                [fm createDirectoryAtPath:parentDir withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+            if (keepBackup && [fm fileExistsAtPath:nsPath]) {
+                NSString* bakPath = [nsPath stringByAppendingString:@".agy.bak"];
+                [fm removeItemAtPath:bakPath error:nil];
+                [fm copyItemAtPath:nsPath toPath:bakPath error:nil];
+                r.Set("backup_path", JsonValue::MakeString([bakPath UTF8String]));
+            }
+            NSData* outData = [NSData dataWithBytes:content.data() length:content.size()];
+            NSError* wErr = nil;
+            BOOL ok = [outData writeToFile:nsPath options:NSDataWritingAtomic error:&wErr];
+            r.Set("ok", JsonValue::MakeBool(ok));
+            r.Set("bytes_written", JsonValue::MakeNumber(static_cast<double>(content.size())));
+            if (!ok) {
+                r.Set("error", JsonValue::MakeString(wErr ? [[wErr localizedDescription] UTF8String] : "Không ghi được file"));
+            }
+        }
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "edit_file") {
+        std::string fpath = args.GetString("path");
+        std::string target = args.GetString("target");
+        std::string replacement = args.GetString("replacement");
+        bool keepBackup = args.GetBool("backup", true);
+        JsonValue r = JsonValue::MakeObject();
+        if (IsProtectedReadOnlyRootFsPath(fpath) || target.empty()) {
+            r.Set("ok", JsonValue::MakeBool(false));
+            r.Set("error", JsonValue::MakeString(target.empty() ? "Chuỗi target cần thay thế không được rỗng" : ("Phân vùng chỉ đọc: " + fpath)));
+            out.resultJsonOrText = SerializeJson(r);
+            return out;
+        }
+        @autoreleasepool {
+            NSString* nsPath = [NSString stringWithUTF8String:fpath.c_str()];
+            NSData* d = nsPath ? [NSData dataWithContentsOfFile:nsPath] : nil;
+            if (d == nil) {
+                r.Set("ok", JsonValue::MakeBool(false));
+                r.Set("error", JsonValue::MakeString("Không đọc được file cần sửa: " + fpath));
+            } else {
+                std::string body(static_cast<const char*>(d.bytes), d.length);
+                size_t count = 0;
+                size_t pos = 0;
+                while ((pos = body.find(target, pos)) != std::string::npos) {
+                    body.replace(pos, target.size(), replacement);
+                    pos += replacement.size();
+                    ++count;
+                }
+                if (count == 0) {
+                    r.Set("ok", JsonValue::MakeBool(false));
+                    r.Set("error", JsonValue::MakeString("Không tìm thấy đoạn code target khớp chính xác trong file"));
+                } else {
+                    NSFileManager* fm = [NSFileManager defaultManager];
+                    if (keepBackup) {
+                        NSString* bakPath = [nsPath stringByAppendingString:@".agy.bak"];
+                        [fm removeItemAtPath:bakPath error:nil];
+                        [fm copyItemAtPath:nsPath toPath:bakPath error:nil];
+                        r.Set("backup_path", JsonValue::MakeString([bakPath UTF8String]));
+                    }
+                    NSData* outData = [NSData dataWithBytes:body.data() length:body.size()];
+                    NSError* wErr = nil;
+                    BOOL ok = [outData writeToFile:nsPath options:NSDataWritingAtomic error:&wErr];
+                    r.Set("ok", JsonValue::MakeBool(ok));
+                    r.Set("replacements_count", JsonValue::MakeNumber(static_cast<double>(count)));
+                    r.Set("new_size_bytes", JsonValue::MakeNumber(static_cast<double>(body.size())));
+                    if (!ok) {
+                        r.Set("error", JsonValue::MakeString(wErr ? [[wErr localizedDescription] UTF8String] : "Lỗi ghi file"));
+                    }
+                }
+            }
+        }
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "plist_edit") {
+        std::string fpath = args.GetString("path");
+        std::string op = FoldVietnameseAscii(args.GetString("op", "read"));
+        std::string key = args.GetString("key");
+        JsonValue r = JsonValue::MakeObject();
+        @autoreleasepool {
+            NSString* nsPath = [NSString stringWithUTF8String:fpath.c_str()];
+            NSData* d = nsPath ? [NSData dataWithContentsOfFile:nsPath] : nil;
+            if (d == nil) {
+                r.Set("ok", JsonValue::MakeBool(false));
+                r.Set("error", JsonValue::MakeString("Không đọc được file plist: " + fpath));
+                out.resultJsonOrText = SerializeJson(r);
+                return out;
+            }
+            NSPropertyListFormat origFmt = NSPropertyListXMLFormat_v1_0;
+            NSError* pErr = nil;
+            id rootObj = [NSPropertyListSerialization propertyListWithData:d
+                                                                   options:NSPropertyListMutableContainersAndLeaves
+                                                                    format:&origFmt
+                                                                     error:&pErr];
+            if (rootObj == nil) {
+                r.Set("ok", JsonValue::MakeBool(false));
+                r.Set("error", JsonValue::MakeString(pErr ? [[pErr localizedDescription] UTF8String] : "Plist không hợp lệ"));
+                out.resultJsonOrText = SerializeJson(r);
+                return out;
+            }
+
+            if (op == "set" || op == "delete") {
+                if (IsProtectedReadOnlyRootFsPath(fpath) || ![rootObj isKindOfClass:[NSMutableDictionary class]] || key.empty()) {
+                    r.Set("ok", JsonValue::MakeBool(false));
+                    r.Set("error", JsonValue::MakeString("Cần key hợp lệ trên NSDictionary plist thuộc phân vùng ghi được"));
+                    out.resultJsonOrText = SerializeJson(r);
+                    return out;
+                }
+                NSMutableDictionary* dict = (NSMutableDictionary*)rootObj;
+                NSString* nsKey = [NSString stringWithUTF8String:key.c_str()];
+                if (op == "delete") {
+                    [dict removeObjectForKey:nsKey];
+                } else {
+                    std::string vType = FoldVietnameseAscii(args.GetString("value_type", "string"));
+                    if (vType == "bool" || vType == "boolean") {
+                        dict[nsKey] = @(args.GetBool("value", false));
+                    } else if (vType == "int" || vType == "integer") {
+                        dict[nsKey] = @(static_cast<long long>(args.GetNumber("value", 0)));
+                    } else if (vType == "float" || vType == "number") {
+                        dict[nsKey] = @(args.GetNumber("value", 0.0));
+                    } else {
+                        std::string vStr = args.GetString("value");
+                        dict[nsKey] = [NSString stringWithUTF8String:vStr.c_str()] ?: @"";
+                    }
+                }
+                NSFileManager* fm = [NSFileManager defaultManager];
+                NSString* bakPath = [nsPath stringByAppendingString:@".agy.bak"];
+                [fm removeItemAtPath:bakPath error:nil];
+                [fm copyItemAtPath:nsPath toPath:bakPath error:nil];
+
+                NSData* saved = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                                           format:origFmt
+                                                                          options:0
+                                                                            error:&pErr];
+                BOOL ok = (saved != nil) && [saved writeToFile:nsPath options:NSDataWritingAtomic error:&pErr];
+                r.Set("ok", JsonValue::MakeBool(ok));
+                r.Set("backup_path", JsonValue::MakeString([bakPath UTF8String]));
+                if (!ok && pErr) r.Set("error", JsonValue::MakeString([[pErr localizedDescription] UTF8String]));
+            } else {
+                NSData* xmlData = [NSPropertyListSerialization dataWithPropertyList:rootObj
+                                                                             format:NSPropertyListXMLFormat_v1_0
+                                                                            options:0
+                                                                              error:&pErr];
+                size_t cap = xmlData ? std::min<size_t>(xmlData.length, 24000) : 0;
+                std::string xmlStr = xmlData ? std::string(static_cast<const char*>(xmlData.bytes), cap) : "";
+                r.Set("ok", JsonValue::MakeBool(xmlData != nil));
+                r.Set("original_format", JsonValue::MakeString(origFmt == NSPropertyListBinaryFormat_v1_0 ? "binary" : "xml"));
+                r.Set("xml_content", JsonValue::MakeString(xmlStr));
             }
         }
         out.resultJsonOrText = SerializeJson(r);
