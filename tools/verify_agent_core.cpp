@@ -146,6 +146,38 @@ int main() {
         std::string truncErr;
         EXPECT_TRUE(!ParseAgentTurnDecision("{\"type\":\"reply\",\"thought\":\"abc\",\"reply\":\"Ch", truncDec, truncErr));
 
+        // Verify v3.0.0 Single-Trip Siri Instant Exec ("type": "exec" + batch "actions" + immediate "reply")
+        std::string siriExecJson = R"({
+            "type": "exec",
+            "status": "Bật đèn pin và mở nhạc",
+            "actions": [
+                {"tool": "set_flashlight", "args": {"on": true}},
+                {"tool": "play_media", "args": {"app": "youtube", "query": "Lạc Trôi"}}
+            ],
+            "reply": "Đã bật đèn pin và phát bài Lạc Trôi trên YouTube."
+        })";
+        AgentTurnDecision execDec;
+        EXPECT_TRUE(ParseAgentTurnDecision(siriExecJson, execDec, err));
+        EXPECT_TRUE(!execDec.isFinalReply);
+        EXPECT_TRUE(execDec.finishAfterActions);
+        EXPECT_TRUE(execDec.batchActions.size() == 2);
+        EXPECT_TRUE(execDec.batchActions[0].toolName == "set_flashlight");
+        EXPECT_TRUE(execDec.batchActions[1].toolName == "play_media");
+        EXPECT_TRUE(execDec.replyText.find("Lạc Trôi") != std::string::npos);
+
+        // Verify flash-lite uses MINIMAL thinkingLevel (<0.5s latency) while gemini-4 uses LOW
+        AgentConfig liteCfg;
+        liteCfg.model = "gemini-3.1-flash-lite";
+        std::string liteReq = BuildGeminiRequestJson(liteCfg, "sys", "Bật đèn pin", "");
+        EXPECT_TRUE(liteReq.find("\"thinkingLevel\":\"MINIMAL\"") != std::string::npos);
+
+        // Verify <LIVE_IPHONE_SYSTEM_STATE> pre-injection into system prompt
+        CustomMdContext liveCtx;
+        liveCtx.liveSystemSnapshot = "- TikTok -> com.ss.iphone.ugc.Ame\n- Pin: 100%";
+        std::string liveSys = BuildChatAgentSystemPrompt(liveCtx);
+        EXPECT_TRUE(liveSys.find("<LIVE_IPHONE_SYSTEM_STATE>") != std::string::npos);
+        EXPECT_TRUE(liveSys.find("com.ss.iphone.ugc.Ame") != std::string::npos);
+
         cfg.voiceReplyEnabled = true;
         JsonValue masked = cfg.ToJson(true);
         AgentConfig merged = AgentConfig::FromJson(masked, cfg);
