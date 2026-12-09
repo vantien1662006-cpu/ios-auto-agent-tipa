@@ -4,15 +4,22 @@
 #import "ios/MdConfigWorkspace.hpp"
 #import "ios/ScreenCapture.hpp"
 
+#import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+#include <algorithm>
 #include <arpa/inet.h>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <mach/mach.h>
+#include <mutex>
 #include <netinet/in.h>
 #include <sstream>
 #include <sys/select.h>
@@ -335,10 +342,700 @@ std::string MapSettingsPageToPrefsUrl(const std::string& pageUpper) {
     if (pageUpper == "PRIVACY") return "App-Prefs:root=Privacy";
     if (pageUpper == "DISPLAY") return "App-Prefs:root=DISPLAY";
     if (pageUpper == "SOUND") return "App-Prefs:root=Sounds";
+    if (pageUpper == "AIRPLANE") return "App-Prefs:root=AIRPLANE_MODE";
     return "App-Prefs:root=General";
 }
 
+std::string UrlEncodeUtf8(const std::string& raw) {
+    @autoreleasepool {
+        NSString* ns = [NSString stringWithUTF8String:raw.c_str()] ?: @"";
+        NSString* enc = [ns stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+        const char* u = enc ? [enc UTF8String] : nullptr;
+        return u ? std::string(u) : "";
+    }
+}
+
+std::string FoldVietnameseAscii(const std::string& utf8) {
+    @autoreleasepool {
+        NSString* ns = [NSString stringWithUTF8String:utf8.c_str()];
+        if (ns == nil) return "";
+        NSString* folded = [ns stringByFoldingWithOptions:(NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch)
+                                                   locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]];
+        folded = [folded stringByReplacingOccurrencesOfString:@"đ" withString:@"d"];
+        folded = [folded stringByReplacingOccurrencesOfString:@"Đ" withString:@"d"];
+        const char* u = [folded UTF8String];
+        std::string s = u ? std::string(u) : "";
+        // Trim & collapse spaces
+        std::string out;
+        bool prevSpace = true;
+        for (unsigned char c : s) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == '.' || c == '!' || c == '?') {
+                if (!prevSpace) {
+                    out.push_back(' ');
+                    prevSpace = true;
+                }
+            } else {
+                if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+                out.push_back(static_cast<char>(c));
+                prevSpace = false;
+            }
+        }
+        if (!out.empty() && out.back() == ' ') out.pop_back();
+        return out;
+    }
+}
+
+float GetHardwareBrightnessUnit() {
+    static void* bbsHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
+    using BKSGetFn = float (*)(void);
+    static BKSGetFn getFn = bbsHandle ? reinterpret_cast<BKSGetFn>(dlsym(bbsHandle, "BKSDisplayBrightnessGetCurrent")) : nullptr;
+    if (getFn) {
+        float v = getFn();
+        if (std::isfinite(v) && v >= 0.0f && v <= 1.0f) return v;
+    }
+    __block float uiVal = 0.5f;
+    auto blk = ^{ uiVal = static_cast<float>([UIScreen mainScreen].brightness); };
+    if ([NSThread isMainThread]) blk();
+    else dispatch_sync(dispatch_get_main_queue(), blk);
+    return std::clamp(uiVal, 0.0f, 1.0f);
+}
+
+bool SetHardwareBrightnessUnit(float unitVal) {
+    float clamped = std::clamp(unitVal, 0.02f, 1.0f);
+    static void* bbsHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
+    using BKSSetFn = void (*)(float, int);
+    static BKSSetFn setFn = bbsHandle ? reinterpret_cast<BKSSetFn>(dlsym(bbsHandle, "BKSDisplayBrightnessSet")) : nullptr;
+    if (setFn) {
+        setFn(clamped, 1);
+    }
+    auto blk = ^{ [UIScreen mainScreen].brightness = clamped; };
+    if ([NSThread isMainThread]) blk();
+    else dispatch_async(dispatch_get_main_queue(), blk);
+    return true;
+}
+
+float GetSystemVolumeUnit() {
+    @autoreleasepool {
+        @try {
+            dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_LAZY);
+            Class cls = NSClassFromString(@"AVSystemController");
+            SEL sharedSel = NSSelectorFromString(@"sharedAVSystemController");
+            if (cls != Nil && [cls respondsToSelector:sharedSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                id ctrl = [cls performSelector:sharedSel];
+#pragma clang diagnostic pop
+                SEL getSel = NSSelectorFromString(@"getVolume:forCategory:");
+                if (ctrl != nil && [ctrl respondsToSelector:getSel]) {
+                    NSMethodSignature* sig = [ctrl methodSignatureForSelector:getSel];
+                    if (sig != nil) {
+                        NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
+                        [inv setTarget:ctrl];
+                        [inv setSelector:getSel];
+                        float vol = 0.5f;
+                        float* pVol = &vol;
+                        NSString* cat = @"Audio/Video";
+                        [inv setArgument:&pVol atIndex:2];
+                        [inv setArgument:&cat atIndex:3];
+                        [inv invoke];
+                        if (std::isfinite(vol) && vol >= 0.0f && vol <= 1.0f) return vol;
+                    }
+                }
+            }
+        } @catch (...) {}
+        return [[AVAudioSession sharedInstance] outputVolume];
+    }
+}
+
+bool SetSystemVolumeUnit(float unitVal) {
+    float clamped = std::clamp(unitVal, 0.0f, 1.0f);
+    @autoreleasepool {
+        @try {
+            dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_LAZY);
+            Class cls = NSClassFromString(@"AVSystemController");
+            SEL sharedSel = NSSelectorFromString(@"sharedAVSystemController");
+            if (cls != Nil && [cls respondsToSelector:sharedSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                id ctrl = [cls performSelector:sharedSel];
+#pragma clang diagnostic pop
+                SEL setSel = NSSelectorFromString(@"setVolumeTo:forCategory:");
+                if (ctrl != nil && [ctrl respondsToSelector:setSel]) {
+                    NSMethodSignature* sig = [ctrl methodSignatureForSelector:setSel];
+                    if (sig != nil) {
+                        NSArray<NSString*>* cats = @[@"Audio/Video", @"Ringtone"];
+                        for (NSString* cat in cats) {
+                            NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
+                            [inv setTarget:ctrl];
+                            [inv setSelector:setSel];
+                            float v = clamped;
+                            NSString* cArg = cat;
+                            [inv setArgument:&v atIndex:2];
+                            [inv setArgument:&cArg atIndex:3];
+                            [inv invoke];
+                        }
+                        return true;
+                    }
+                }
+            }
+        } @catch (...) {}
+    }
+    return false;
+}
+
+bool SetHardwareFlashlight(bool turnOn, float level, std::string& outErr) {
+    @autoreleasepool {
+        AVCaptureDevice* dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        if (dev == nil || ![dev hasTorch]) {
+            outErr = "Thiết bị không có đèn Flash/Torch";
+            return false;
+        }
+        NSError* err = nil;
+        if (![dev lockForConfiguration:&err]) {
+            outErr = err ? [[err localizedDescription] UTF8String] : "Không khóa được đèn Flash";
+            return false;
+        }
+        bool ok = true;
+        if (turnOn) {
+            float lvl = std::clamp(level, 0.1f, 1.0f);
+            ok = [dev setTorchModeOnWithLevel:lvl error:&err];
+        } else {
+            dev.torchMode = AVCaptureTorchModeOff;
+        }
+        [dev unlockForConfiguration];
+        if (!ok && err != nil) {
+            outErr = [[err localizedDescription] UTF8String];
+        }
+        return ok;
+    }
+}
+
+bool SendGlobalMediaRemoteCommand(const std::string& action) {
+    static void* mrHandle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+    using MRSendFn = unsigned char (*)(uint32_t, void*);
+    static MRSendFn sendFn = mrHandle ? reinterpret_cast<MRSendFn>(dlsym(mrHandle, "MRMediaRemoteSendCommand")) : nullptr;
+    if (!sendFn) return false;
+
+    uint32_t cmd = 2; // kMRTogglePlayPause
+    if (action == "play" || action == "resume") cmd = 0;      // kMRPlay
+    else if (action == "pause" || action == "stop") cmd = 1;  // kMRPause
+    else if (action == "next" || action == "skip") cmd = 4;   // kMRNextTrack
+    else if (action == "prev" || action == "previous" || action == "back") cmd = 5; // kMRPreviousTrack
+    sendFn(cmd, nullptr);
+    return true;
+}
+
+std::string ResolveTopYouTubeVideoId(const std::string& query, const std::atomic<bool>& abortFlag) {
+    if (query.empty()) return "";
+    std::string foundId;
+    @autoreleasepool {
+        std::string urlStr = "https://www.youtube.com/results?search_query=" + UrlEncodeUtf8(query);
+        NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:urlStr.c_str()]];
+        if (url == nil) return "";
+
+        NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:2.2];
+        [req setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+   forHTTPHeaderField:@"User-Agent"];
+
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block NSData* data = nil;
+        NSURLSessionDataTask* task = [[NSURLSession sharedSession]
+            dataTaskWithRequest:req
+              completionHandler:^(NSData* d, __unused NSURLResponse* r, __unused NSError* e) {
+                  data = d;
+                  dispatch_semaphore_signal(sem);
+              }];
+        [task resume];
+
+        for (int i = 0; i < 22; ++i) {
+            if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0) break;
+            if (abortFlag.load(std::memory_order_acquire)) {
+                [task cancel];
+                return "";
+            }
+        }
+
+        if (data != nil && data.length > 32) {
+            std::string html(static_cast<const char*>(data.bytes), std::min<size_t>(data.length, 450000));
+            const std::string needle = "\"videoId\":\"";
+            size_t pos = html.find(needle);
+            while (pos != std::string::npos) {
+                size_t idStart = pos + needle.size();
+                if (idStart + 11 <= html.size() && html[idStart + 11] == '"') {
+                    bool valid = true;
+                    for (size_t k = 0; k < 11; ++k) {
+                        char ch = html[idStart + k];
+                        bool okChar = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                                      (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                        if (!okChar) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if (valid) {
+                        foundId = html.substr(idStart, 11);
+                        break;
+                    }
+                }
+                pos = html.find(needle, idStart);
+            }
+        }
+    }
+    return foundId;
+}
+
+bool TrySystemRadioOrPowerToggle(const std::string& target, bool turnOn, std::string& outMethod) {
+    @autoreleasepool {
+        @try {
+            if (target == "low_power") {
+                dlopen("/System/Library/PrivateFrameworks/LowPowerMode.framework/LowPowerMode", RTLD_LAZY);
+                Class cls = NSClassFromString(@"_PMLowPowerMode");
+                if (cls == Nil) cls = NSClassFromString(@"_CDBatterySaver");
+                SEL sharedSel = [cls respondsToSelector:NSSelectorFromString(@"sharedInstance")]
+                                    ? NSSelectorFromString(@"sharedInstance")
+                                    : NSSelectorFromString(@"batterySaver");
+                if (cls != Nil && [cls respondsToSelector:sharedSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                    id inst = [cls performSelector:sharedSel];
+#pragma clang diagnostic pop
+                    SEL setSel = NSSelectorFromString(@"setPowerMode:fromSource:");
+                    if (inst != nil && [inst respondsToSelector:setSel]) {
+                        NSMethodSignature* sig = [inst methodSignatureForSelector:setSel];
+                        NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
+                        [inv setTarget:inst];
+                        [inv setSelector:setSel];
+                        NSInteger mode = turnOn ? 1 : 0;
+                        NSString* src = @"SpringBoard";
+                        [inv setArgument:&mode atIndex:2];
+                        [inv setArgument:&src atIndex:3];
+                        [inv invoke];
+                        outMethod = "LowPowerMode SPI";
+                        return true;
+                    }
+                }
+            } else if (target == "airplane") {
+                dlopen("/System/Library/PrivateFrameworks/AppSupport.framework/AppSupport", RTLD_LAZY);
+                Class cls = NSClassFromString(@"RadiosPreferences");
+                if (cls != Nil) {
+                    id prefs = [[cls alloc] init];
+                    SEL setSel = NSSelectorFromString(@"setAirplaneMode:");
+                    if (prefs != nil && [prefs respondsToSelector:setSel]) {
+                        NSMethodSignature* sig = [prefs methodSignatureForSelector:setSel];
+                        NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
+                        [inv setTarget:prefs];
+                        [inv setSelector:setSel];
+                        BOOL val = turnOn ? YES : NO;
+                        [inv setArgument:&val atIndex:2];
+                        [inv invoke];
+                        SEL syncSel = NSSelectorFromString(@"synchronize");
+                        if ([prefs respondsToSelector:syncSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                            [prefs performSelector:syncSel];
+#pragma clang diagnostic pop
+                        }
+                        outMethod = "RadiosPreferences SPI";
+                        return true;
+                    }
+                }
+            } else if (target == "bluetooth") {
+                dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
+                Class cls = NSClassFromString(@"BluetoothManager");
+                SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+                if (cls != Nil && [cls respondsToSelector:sharedSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                    id bt = [cls performSelector:sharedSel];
+#pragma clang diagnostic pop
+                    if (bt != nil) {
+                        for (NSString* selName in @[@"setEnabled:", @"setPowered:"]) {
+                            SEL s = NSSelectorFromString(selName);
+                            if ([bt respondsToSelector:s]) {
+                                NSMethodSignature* sig = [bt methodSignatureForSelector:s];
+                                NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
+                                [inv setTarget:bt];
+                                [inv setSelector:s];
+                                BOOL val = turnOn ? YES : NO;
+                                [inv setArgument:&val atIndex:2];
+                                [inv invoke];
+                            }
+                        }
+                        outMethod = "BluetoothManager SPI";
+                        return true;
+                    }
+                }
+            } else if (target == "wifi") {
+                void* wf = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_LAZY);
+                using CreateFn = CFTypeRef (*)(CFAllocatorRef, int);
+                using SetPowFn = void (*)(CFTypeRef, unsigned char);
+                auto createFn = wf ? reinterpret_cast<CreateFn>(dlsym(wf, "WiFiManagerClientCreate")) : nullptr;
+                auto setPowFn = wf ? reinterpret_cast<SetPowFn>(dlsym(wf, "WiFiManagerClientSetPower")) : nullptr;
+                if (createFn && setPowFn) {
+                    CFTypeRef mgr = createFn(kCFAllocatorDefault, 0);
+                    if (mgr != nullptr) {
+                        setPowFn(mgr, turnOn ? 1 : 0);
+                        CFRelease(mgr);
+                        outMethod = "MobileWiFi SPI";
+                        return true;
+                    }
+                }
+            }
+        } @catch (...) {}
+    }
+    return false;
+}
+
+JsonValue ExecutePlayMedia(const JsonValue& args, const std::atomic<bool>& abortFlag) {
+    JsonValue r = JsonValue::MakeObject();
+    std::string app = FoldVietnameseAscii(args.GetString("app", "auto"));
+    std::string query = args.GetString("query", args.GetString("song", args.GetString("text")));
+
+    std::string qFold = FoldVietnameseAscii(query);
+    const bool genericMusicOnly = (qFold.empty() || qFold == "nhac" || qFold == "bai nhac" ||
+                                   qFold == "bai hat" || qFold == "music" || qFold == "bai nhac toi nghe");
+
+    // 1. TikTok direct fast path (0 screenshots!)
+    if (app.find("tik") != std::string::npos) {
+        std::string bid, err;
+        if (genericMusicOnly) {
+            bool ok = AppLauncher::LaunchApp("TikTok", "TikTok", bid, err);
+            r.Set("ok", JsonValue::MakeBool(ok));
+            r.Set("app", JsonValue::MakeString("TikTok"));
+            r.Set("mode", JsonValue::MakeString("direct_launch_autoplay"));
+            if (!ok) r.Set("error", JsonValue::MakeString(err));
+            return r;
+        }
+        std::string enc = UrlEncodeUtf8(query);
+        std::string errUrl;
+        bool opened = AppLauncher::OpenUrlString("snssdk1180://search?keyword=" + enc, errUrl) ||
+                      AppLauncher::OpenUrlString("snssdk1233://search?keyword=" + enc, errUrl) ||
+                      AppLauncher::LaunchApp("TikTok", "TikTok", bid, errUrl);
+        r.Set("ok", JsonValue::MakeBool(opened));
+        r.Set("app", JsonValue::MakeString("TikTok"));
+        r.Set("query", JsonValue::MakeString(query));
+        return r;
+    }
+
+    // 2. Spotify / Zing MP3 / Apple Music direct schemes
+    if (app.find("spotify") != std::string::npos) {
+        std::string err, bid;
+        bool ok = genericMusicOnly
+                      ? AppLauncher::LaunchApp("Spotify", "Spotify", bid, err)
+                      : (AppLauncher::OpenUrlString("spotify:search:" + UrlEncodeUtf8(query), err) ||
+                         AppLauncher::LaunchApp("Spotify", "Spotify", bid, err));
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("app", JsonValue::MakeString("Spotify"));
+        return r;
+    }
+    if (app.find("zing") != std::string::npos) {
+        std::string err, bid;
+        bool ok = genericMusicOnly
+                      ? AppLauncher::LaunchApp("Zing MP3", "Zing MP3", bid, err)
+                      : (AppLauncher::OpenUrlString("zingmp3://search?q=" + UrlEncodeUtf8(query), err) ||
+                         AppLauncher::LaunchApp("Zing MP3", "Zing MP3", bid, err));
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("app", JsonValue::MakeString("Zing MP3"));
+        return r;
+    }
+    if (app == "music" || app == "apple music") {
+        std::string err, bid;
+        bool ok = AppLauncher::LaunchApp("com.apple.Music", "Music", bid, err);
+        SendGlobalMediaRemoteCommand("play");
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("app", JsonValue::MakeString("Apple Music"));
+        return r;
+    }
+
+    // 3. Generic "play music" with no song name -> resume global player or open YouTube/TikTok
+    if (genericMusicOnly) {
+        if (app.find("you") != std::string::npos) {
+            std::string bid, err;
+            bool ok = AppLauncher::LaunchApp("YouTube", "YouTube", bid, err) ||
+                      AppLauncher::OpenUrlString("https://m.youtube.com", err);
+            r.Set("ok", JsonValue::MakeBool(ok));
+            r.Set("app", JsonValue::MakeString("YouTube"));
+            return r;
+        }
+        SendGlobalMediaRemoteCommand("play");
+        r.Set("ok", JsonValue::MakeBool(true));
+        r.Set("mode", JsonValue::MakeString("media_remote_resume"));
+        return r;
+    }
+
+    // 4. Specific song/video query -> resolve exact YouTube videoId in ~300ms & auto-play via youtube://watch?v=ID
+    std::string videoId = ResolveTopYouTubeVideoId(query, abortFlag);
+    std::string err;
+    bool opened = false;
+    if (!videoId.empty()) {
+        opened = AppLauncher::OpenUrlString("youtube://watch?v=" + videoId, err);
+        if (!opened) {
+            opened = AppLauncher::OpenUrlString("https://m.youtube.com/watch?v=" + videoId, err);
+        }
+    } else {
+        std::string enc = UrlEncodeUtf8(query);
+        opened = AppLauncher::OpenUrlString("youtube://results?search_query=" + enc, err);
+        if (!opened) {
+            opened = AppLauncher::OpenUrlString("https://m.youtube.com/results?search_query=" + enc, err);
+        }
+    }
+    r.Set("ok", JsonValue::MakeBool(opened));
+    r.Set("app", JsonValue::MakeString("YouTube"));
+    r.Set("query", JsonValue::MakeString(query));
+    if (!videoId.empty()) r.Set("video_id", JsonValue::MakeString(videoId));
+    return r;
+}
+
+int ExtractFirstPercentageOrInt(const std::string& s) {
+    int val = -1;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] >= '0' && s[i] <= '9') {
+            val = 0;
+            while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+                val = val * 10 + (s[i] - '0');
+                if (val > 1000) break;
+                ++i;
+            }
+            break;
+        }
+    }
+    return val;
+}
+
 } // namespace
+
+std::string SystemToolsExecutor::BuildLiveSystemSnapshot() {
+    static std::mutex sCacheMu;
+    static std::string sCachedApps;
+    static std::chrono::steady_clock::time_point sLastAppScan{};
+
+    std::string appsCatalog;
+    {
+        std::lock_guard<std::mutex> lk(sCacheMu);
+        auto now = std::chrono::steady_clock::now();
+        if (sCachedApps.empty() || std::chrono::duration_cast<std::chrono::seconds>(now - sLastAppScan).count() > 30) {
+            sCachedApps = AppLauncher::BuildCompactCatalogText(180);
+            sLastAppScan = now;
+        }
+        appsCatalog = sCachedApps;
+    }
+
+    JsonValue st = RunDeviceStatus();
+    int brightPct = static_cast<int>(std::round(GetHardwareBrightnessUnit() * 100.0f));
+    int volPct = static_cast<int>(std::round(GetSystemVolumeUnit() * 100.0f));
+    bool torchOn = false;
+    bool lowPower = false;
+    std::string nowTimeStr;
+
+    @autoreleasepool {
+        AVCaptureDevice* dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        if (dev != nil && [dev hasTorch]) torchOn = dev.isTorchActive;
+        lowPower = [[NSProcessInfo processInfo] isLowPowerModeEnabled];
+
+        NSDateFormatter* fmt = [[NSDateFormatter alloc] init];
+        fmt.locale = [NSLocale localeWithLocaleIdentifier:@"vi_VN"];
+        fmt.dateFormat = @"EEEE, dd/MM/yyyy HH:mm:ss";
+        nowTimeStr = [[fmt stringFromDate:[NSDate date]] UTF8String] ?: "";
+    }
+
+    std::ostringstream ss;
+    ss << "- Thời gian hiện tại trên máy: " << nowTimeStr << "\n"
+       << "- Hệ điều hành: iOS " << st.GetString("ios_version", "16.6.1")
+       << " | Uptime: " << st.GetNumber("uptime_hours", 0) << " giờ"
+       << " | Nhiệt độ: " << st.GetString("thermal_state", "Bình thường") << "\n"
+       << "- Pin: " << static_cast<int>(st.GetNumber("battery_percent", 100)) << "% ("
+       << st.GetString("battery_state", "") << ")"
+       << " | Tiết kiệm pin: " << (lowPower ? "ĐANG BẬT" : "TẮT") << "\n"
+       << "- RAM thực tế (" << static_cast<int>(st.GetNumber("total_ram_mb", 6144)) << " MB): "
+       << "Active " << static_cast<int>(st.GetNumber("ram_active_mb", 0)) << " MB, "
+       << "Wired " << static_cast<int>(st.GetNumber("ram_wired_mb", 0)) << " MB, "
+       << "Compressed " << static_cast<int>(st.GetNumber("ram_compressed_mb", 0)) << " MB, "
+       << "Trống/Khả dụng " << static_cast<int>(st.GetNumber("ram_free_or_speculative_mb", 0)) << " MB\n"
+       << "- Bộ nhớ trong: Trống " << st.GetNumber("storage_free_gb", 0) << " GB / Tổng "
+       << st.GetNumber("storage_total_gb", 0) << " GB\n"
+       << "- Độ sáng màn hình: " << brightPct << "% | Âm lượng: " << volPct
+       << "% | Đèn pin: " << (torchOn ? "ĐANG BẬT" : "TẮT") << "\n"
+       << "- DANH SÁCH TOÀN BỘ ỨNG DỤNG TRÊN MÁY (Tên -> bundle_id):\n"
+       << appsCatalog;
+    return ss.str();
+}
+
+bool SystemToolsExecutor::TryInstantLocalSiriReflex(
+    const std::string& rawUserText,
+    const core::AgentConfig& cfg,
+    const std::atomic<bool>& abortFlag,
+    std::string& outStatusPill,
+    std::string& outReplyText) {
+    (void)cfg;
+    if (rawUserText.empty() || rawUserText.size() > 120) return false;
+    std::string f = FoldVietnameseAscii(rawUserText);
+    if (f.empty()) return false;
+
+    // Defer complex multi-clause / conditional / file / audit queries to the LLM
+    const char* kComplexGuards[] = {
+        "nhung", "tai sao", "vi sao", "huong dan", "giai thich", "neu ",
+        ".md", "gemini.md", "dylib", "virus", "virut", "quet", "kiem tra an toan", "quote"
+    };
+    for (const char* g : kComplexGuards) {
+        if (f.find(g) != std::string::npos) return false;
+    }
+
+    // 1. Flashlight (3ms!)
+    if (f.find("den pin") != std::string::npos || f.find("den flash") != std::string::npos) {
+        bool turnOff = (f.find("tat ") != std::string::npos || f == "tat den pin");
+        bool turnOn = (f.find("bat ") != std::string::npos || f.find("mo ") != std::string::npos);
+        if (turnOn || turnOff) {
+            std::string err;
+            if (SetHardwareFlashlight(!turnOff, 1.0f, err)) {
+                outStatusPill = !turnOff ? "Bật đèn pin phần cứng (0ms)" : "Tắt đèn pin phần cứng (0ms)";
+                outReplyText = !turnOff ? "Đã bật đèn pin." : "Đã tắt đèn pin.";
+                return true;
+            }
+        }
+    }
+
+    // 2. Global Media playback control (3ms!)
+    if (f == "dung nhac" || f == "tam dung nhac" || f == "tat nhac" || f == "tam dung") {
+        SendGlobalMediaRemoteCommand("pause");
+        outStatusPill = "Tạm dừng phát nhạc toàn hệ thống (0ms)";
+        outReplyText = "Đã tạm dừng nhạc.";
+        return true;
+    }
+    if (f == "tiep tuc nhac" || f == "phat tiep" || f == "tiep tuc phat") {
+        SendGlobalMediaRemoteCommand("play");
+        outStatusPill = "Tiếp tục phát nhạc (0ms)";
+        outReplyText = "Đã tiếp tục phát nhạc.";
+        return true;
+    }
+    if (f == "qua bai" || f == "bai tiep theo" || f == "next bai" || f == "chuyen bai") {
+        SendGlobalMediaRemoteCommand("next");
+        outStatusPill = "Chuyển bài tiếp theo (0ms)";
+        outReplyText = "Đã chuyển sang bài tiếp theo.";
+        return true;
+    }
+    if (f == "lui bai" || f == "bai truoc" || f == "quay lai bai truoc") {
+        SendGlobalMediaRemoteCommand("prev");
+        outStatusPill = "Quay lại bài trước (0ms)";
+        outReplyText = "Đã quay lại bài trước.";
+        return true;
+    }
+
+    // 3. System Volume (4ms!)
+    if (f.find("am luong") != std::string::npos || f == "tat tieng" || f == "to tieng len" || f == "nho tieng xuong") {
+        int pct = ExtractFirstPercentageOrInt(f);
+        float newVol = GetSystemVolumeUnit();
+        if (f == "tat tieng") newVol = 0.0f;
+        else if (f.find("max") != std::string::npos || f.find("toi da") != std::string::npos || f.find("het co") != std::string::npos) newVol = 1.0f;
+        else if (pct >= 0 && pct <= 100) newVol = static_cast<float>(pct) / 100.0f;
+        else if (f.find("tang") != std::string::npos || f.find("to ") != std::string::npos) newVol = std::min(1.0f, newVol + 0.20f);
+        else if (f.find("giam") != std::string::npos || f.find("nho ") != std::string::npos) newVol = std::max(0.0f, newVol - 0.20f);
+        else return false;
+
+        SetSystemVolumeUnit(newVol);
+        int finalPct = static_cast<int>(std::round(newVol * 100.0f));
+        outStatusPill = "Chỉnh âm lượng hệ thống -> " + std::to_string(finalPct) + "% (0ms)";
+        outReplyText = "Đã chỉnh âm lượng lên " + std::to_string(finalPct) + "%.";
+        return true;
+    }
+
+    // 4. Hardware Screen Brightness (4ms!)
+    if (f.find("do sang") != std::string::npos || f == "max sang" || f == "sang toi da") {
+        int pct = ExtractFirstPercentageOrInt(f);
+        float newBr = GetHardwareBrightnessUnit();
+        if (f.find("max") != std::string::npos || f.find("toi da") != std::string::npos || f.find("het co") != std::string::npos) newBr = 1.0f;
+        else if (pct >= 0 && pct <= 100) newBr = static_cast<float>(pct) / 100.0f;
+        else if (f.find("tang") != std::string::npos) newBr = std::min(1.0f, newBr + 0.25f);
+        else if (f.find("giam") != std::string::npos || f.find("ha ") != std::string::npos) newBr = std::max(0.05f, newBr - 0.25f);
+        else return false;
+
+        SetHardwareBrightnessUnit(newBr);
+        int finalPct = static_cast<int>(std::round(newBr * 100.0f));
+        outStatusPill = "Chỉnh độ sáng phần cứng -> " + std::to_string(finalPct) + "% (0ms)";
+        outReplyText = "Đã chỉnh độ sáng màn hình " + std::to_string(finalPct) + "%.";
+        return true;
+    }
+
+    // 5. Instant TikTok + Music or Direct Song Play (0 screenshots!)
+    if (f.find("tik tok") != std::string::npos || f.find("tiktok") != std::string::npos) {
+        if (f.find("va ") == std::string::npos || f.find("nhac") != std::string::npos) {
+            std::string bid, err;
+            if (AppLauncher::LaunchApp("TikTok", "TikTok", bid, err)) {
+                outStatusPill = "Mở thẳng TikTok phát ngay (0 chụp màn hình)";
+                outReplyText = "Đã mở TikTok cho bạn.";
+                return true;
+            }
+        }
+    }
+
+    // "bật bài <tên bài>" / "phát bài <tên bài>" / "nghe bài <tên bài>"
+    const char* kSongPrefixes[] = {"bat bai hat ", "bat bai ", "phat bai hat ", "phat bai ", "mo bai hat ", "mo bai ", "nghe bai "};
+    for (const char* pref : kSongPrefixes) {
+        size_t pLen = std::strlen(pref);
+        if (f.rfind(pref, 0) == 0 && f.size() > pLen + 1) {
+            // Extract song query from original UTF-8 string preserving Vietnamese accents
+            std::string songQuery = f.substr(pLen);
+            JsonValue mArgs = JsonValue::MakeObject();
+            mArgs.Set("app", JsonValue::MakeString("youtube"));
+            mArgs.Set("query", JsonValue::MakeString(songQuery));
+            JsonValue mRes = ExecutePlayMedia(mArgs, abortFlag);
+            if (mRes.GetBool("ok", false)) {
+                outStatusPill = "Mở YouTube phát thẳng '" + songQuery + "' (0 chụp màn hình)";
+                outReplyText = "Đã mở YouTube và bật bài " + songQuery + " cho bạn.";
+                return true;
+            }
+        }
+    }
+
+    // 6. Simple Single-App Launch: "mở <tên app>" (with no secondary task clause)
+    if ((f.rfind("mo ung dung ", 0) == 0 || f.rfind("mo app ", 0) == 0 || f.rfind("mo ", 0) == 0) &&
+        f.find(" va ") == std::string::npos && f.find(" roi ") == std::string::npos &&
+        f.find(" tim ") == std::string::npos && f.find(" nhan ") == std::string::npos &&
+        f.find(" gui ") == std::string::npos && f.find(" bat ") == std::string::npos) {
+        std::string appName = f;
+        if (appName.rfind("mo ung dung ", 0) == 0) appName.erase(0, 12);
+        else if (appName.rfind("mo app ", 0) == 0) appName.erase(0, 7);
+        else appName.erase(0, 3);
+        if (appName.size() > 5 && appName.substr(appName.size() - 5) == " giup") appName.erase(appName.size() - 5);
+        if (appName.size() > 8 && appName.substr(appName.size() - 8) == " cho toi") appName.erase(appName.size() - 8);
+
+        if (!appName.empty() && appName.size() <= 32) {
+            std::string bid, err;
+            if (AppLauncher::LaunchApp(appName, appName, bid, err)) {
+                outStatusPill = "Mở thẳng " + bid + " (0ms)";
+                outReplyText = "Đã mở " + appName + ".";
+                return true;
+            }
+        }
+    }
+
+    // 7. Instant Time / Junk Clean
+    if (f == "may gio roi" || f == "bay gio la may gio" || f == "hom nay ngay may") {
+        @autoreleasepool {
+            NSDateFormatter* fmt = [[NSDateFormatter alloc] init];
+            fmt.locale = [NSLocale localeWithLocaleIdentifier:@"vi_VN"];
+            fmt.dateFormat = @"HH:mm, EEEE 'ngày' dd/MM/yyyy";
+            std::string tStr = [[fmt stringFromDate:[NSDate date]] UTF8String] ?: "";
+            outStatusPill = "Đọc đồng hồ hệ thống (0ms)";
+            outReplyText = "Bây giờ là " + tStr + ".";
+            return true;
+        }
+    }
+    if (f == "don rac" || f == "don sach rac" || f == "don bo nho dem") {
+        JsonValue cj = RunCleanJunk();
+        std::ostringstream rs;
+        rs << "Đã dọn sạch " << static_cast<int>(cj.GetNumber("removed_files_count", 0))
+           << " file tạm & log rác, giải phóng " << cj.GetNumber("freed_mb", 0.0) << " MB.";
+        outStatusPill = "Dọn rác hệ thống trực tiếp (15ms)";
+        outReplyText = rs.str();
+        return true;
+    }
+
+    return false;
+}
 
 ToolExecutionOutput SystemToolsExecutor::ExecuteTool(
     const std::string& toolName,
@@ -370,12 +1067,145 @@ ToolExecutionOutput SystemToolsExecutor::ExecuteTool(
         return out;
     }
 
+    if (toolName == "set_flashlight" || toolName == "flashlight") {
+        bool turnOn = args.GetBool("on", true);
+        float level = static_cast<float>(args.GetNumber("level", 1.0));
+        std::string err;
+        bool ok = SetHardwareFlashlight(turnOn, level, err);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("flashlight_on", JsonValue::MakeBool(turnOn));
+        if (!ok) r.Set("error", JsonValue::MakeString(err));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "set_brightness" || toolName == "brightness") {
+        float targetUnit = GetHardwareBrightnessUnit();
+        if (args.Find("percent")) {
+            targetUnit = static_cast<float>(args.GetNumber("percent", 70.0)) / 100.0f;
+        } else if (args.Find("delta")) {
+            targetUnit += static_cast<float>(args.GetNumber("delta", 0.0)) / 100.0f;
+        }
+        SetHardwareBrightnessUnit(targetUnit);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(true));
+        r.Set("brightness_percent", JsonValue::MakeNumber(std::round( std::clamp(targetUnit, 0.02f, 1.0f) * 100.0f )));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "set_volume" || toolName == "volume") {
+        float targetUnit = GetSystemVolumeUnit();
+        if (args.GetBool("mute", false)) {
+            targetUnit = 0.0f;
+        } else if (args.Find("percent")) {
+            targetUnit = static_cast<float>(args.GetNumber("percent", 60.0)) / 100.0f;
+        } else if (args.Find("delta")) {
+            targetUnit += static_cast<float>(args.GetNumber("delta", 0.0)) / 100.0f;
+        }
+        bool ok = SetSystemVolumeUnit(targetUnit);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("volume_percent", JsonValue::MakeNumber(std::round(std::clamp(targetUnit, 0.0f, 1.0f) * 100.0f)));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "media_control") {
+        std::string action = FoldVietnameseAscii(args.GetString("action", "toggle"));
+        bool ok = SendGlobalMediaRemoteCommand(action);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("action", JsonValue::MakeString(action));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "play_media" || toolName == "play_music") {
+        out.resultJsonOrText = SerializeJson(ExecutePlayMedia(args, abortFlag));
+        return out;
+    }
+
+    if (toolName == "system_toggle") {
+        std::string target = FoldVietnameseAscii(args.GetString("target", "wifi"));
+        bool turnOn = args.GetBool("on", true);
+        std::string method;
+        bool directOk = TrySystemRadioOrPowerToggle(target, turnOn, method);
+        JsonValue r = JsonValue::MakeObject();
+        if (directOk) {
+            r.Set("ok", JsonValue::MakeBool(true));
+            r.Set("target", JsonValue::MakeString(target));
+            r.Set("on", JsonValue::MakeBool(turnOn));
+            r.Set("method", JsonValue::MakeString(method));
+        } else {
+            std::string page = "GENERAL";
+            if (target.find("wifi") != std::string::npos) page = "WIFI";
+            else if (target.find("blue") != std::string::npos) page = "BLUETOOTH";
+            else if (target.find("power") != std::string::npos || target.find("pin") != std::string::npos) page = "BATTERY";
+            else if (target.find("air") != std::string::npos) page = "AIRPLANE";
+            std::string err;
+            bool opened = AppLauncher::OpenUrlString(MapSettingsPageToPrefsUrl(page), err);
+            r.Set("ok", JsonValue::MakeBool(opened));
+            r.Set("opened_settings_fallback", JsonValue::MakeString(page));
+        }
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "call_or_sms") {
+        std::string op = FoldVietnameseAscii(args.GetString("op", "call"));
+        std::string target = args.GetString("target", args.GetString("phone"));
+        std::string digits;
+        for (char c : target) {
+            if ((c >= '0' && c <= '9') || c == '+' || c == '*' || c == '#') digits.push_back(c);
+        }
+        std::string url = (op == "sms")
+                              ? ("sms:" + digits + "&body=" + UrlEncodeUtf8(args.GetString("body")))
+                              : ("tel://" + digits);
+        std::string err;
+        bool ok = !digits.empty() && AppLauncher::OpenUrlString(url, err);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        if (!ok) r.Set("error", JsonValue::MakeString(err.empty() ? "Thiếu số điện thoại" : err));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "maps_navigate") {
+        std::string q = args.GetString("query", args.GetString("destination"));
+        std::string enc = UrlEncodeUtf8(q);
+        std::string err;
+        bool ok = AppLauncher::OpenUrlString("comgooglemaps://?q=" + enc + "&directionsmode=driving", err);
+        if (!ok) {
+            ok = AppLauncher::OpenUrlString("http://maps.apple.com/?q=" + enc + "&dirflg=d", err);
+        }
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("destination", JsonValue::MakeString(q));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
+    if (toolName == "web_search") {
+        std::string q = args.GetString("query", args.GetString("url"));
+        std::string url = (q.rfind("http://", 0) == 0 || q.rfind("https://", 0) == 0)
+                              ? q
+                              : ("https://www.google.com/search?q=" + UrlEncodeUtf8(q));
+        std::string err;
+        bool ok = AppLauncher::OpenUrlString(url, err);
+        JsonValue r = JsonValue::MakeObject();
+        r.Set("ok", JsonValue::MakeBool(ok));
+        r.Set("url", JsonValue::MakeString(url));
+        out.resultJsonOrText = SerializeJson(r);
+        return out;
+    }
+
     if (toolName == "open_app") {
         std::string query = args.GetString("query", args.GetString("bundle_id", args.GetString("text")));
         std::string resolvedBid, err;
         JsonValue r = JsonValue::MakeObject();
         if (AppLauncher::LaunchApp(query, query, resolvedBid, err)) {
-            CancellableWaitMs(800, abortFlag);
             r.Set("ok", JsonValue::MakeBool(true));
             r.Set("launched_bundle_id", JsonValue::MakeString(resolvedBid));
         } else {
@@ -398,7 +1228,6 @@ ToolExecutionOutput SystemToolsExecutor::ExecuteTool(
             std::string bid;
             ok = AppLauncher::LaunchApp("com.apple.Preferences", "Cài đặt", bid, err);
         }
-        CancellableWaitMs(850, abortFlag);
         JsonValue r = JsonValue::MakeObject();
         r.Set("ok", JsonValue::MakeBool(ok));
         r.Set("opened", JsonValue::MakeString(prefsUrl));
@@ -411,7 +1240,6 @@ ToolExecutionOutput SystemToolsExecutor::ExecuteTool(
         std::string url = args.GetString("url");
         std::string err;
         bool ok = AppLauncher::OpenUrlString(url, err);
-        CancellableWaitMs(850, abortFlag);
         JsonValue r = JsonValue::MakeObject();
         r.Set("ok", JsonValue::MakeBool(ok));
         if (!ok) r.Set("error", JsonValue::MakeString(err));

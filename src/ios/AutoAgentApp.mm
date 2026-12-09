@@ -134,7 +134,7 @@ std::vector<std::string> BuildModelFallbackChain(const AgentConfig& cfg) {
     std::vector<std::string> chain;
     if (!cfg.model.empty()) chain.push_back(cfg.model);
     if (cfg.provider == ProviderKind::Gemini && cfg.apiKey.rfind("AQ.", 0) != 0) {
-        const char* kFreeHighQuota[] = {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"};
+        const char* kFreeHighQuota[] = {"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"};
         for (const char* m : kFreeHighQuota) {
             bool exists = false;
             for (const auto& existing : chain) {
@@ -831,8 +831,8 @@ HttpResult CallLlmHttp(
     NSString* clip = [[UIPasteboard generalPasteboard].string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (clip.length > 0) {
         self.apiKeyField.text = clip;
-        if ([clip hasPrefix:@"AIza"] && [self.modelField.text isEqualToString:@"gemini-4-carbon"]) {
-            self.modelField.text = @"gemini-4-hydrogen";
+        if ([clip hasPrefix:@"AIza"]) {
+            self.modelField.text = @"gemini-3.1-flash-lite";
         } else if ([clip hasPrefix:@"AQ."]) {
             self.modelField.text = @"gemini-4-carbon";
         }
@@ -1685,18 +1685,18 @@ HttpResult CallLlmHttp(
     [st addArrangedSubview:heroTitle];
 
     UILabel* heroSub = [[UILabel alloc] init];
-    heroSub.text = @"Trò chuyện tự nhiên bằng Tiếng Việt, quét kiểm tra sâu toàn bộ hệ thống, tinh chỉnh file .md (GEMINI.md, rules, skills) giống hệt PC và tự động điều khiển mọi ứng dụng.";
+    heroSub.text = @"Trợ lý Siri Tiếng Việt tức thì (0 chụp màn hình): nắm sẵn toàn bộ hệ thống & ứng dụng trên máy, điều khiển phần cứng (đèn pin, âm lượng, độ sáng, nhạc, Wi-Fi/Tiết kiệm pin), quét máy chuyên sâu và chỉnh file .md.";
     heroSub.textColor = AgyColor(148, 163, 184);
     heroSub.font = [UIFont systemFontOfSize:13.5];
     heroSub.numberOfLines = 0;
     [st addArrangedSubview:heroSub];
 
     NSArray<NSString*>* prompts = @[
+        @"🎵 Mở YouTube và bật bài Nơi này có anh Sơn Tùng",
+        @"🔦 Bật đèn pin, chỉnh âm lượng 70% và độ sáng màn hình 80%",
         @"🛡 Quét kiểm tra toàn bộ máy xem có dylib lạ, daemon ngầm hay cổng mở bất thường không",
-        @"📊 Kiểm tra chi tiết RAM 6GB, dung lượng trống, nhiệt độ, pin và IP mạng hiện tại",
-        @"🧹 Dọn sạch bộ nhớ đệm và file rác chẩn đoán để máy nhẹ hơn",
-        @"🎙 Thiết lập gọi trợ lý giọng nói Tiếng Việt thay cho Siri",
-        @"📱 Mở Cài đặt vào mục Pin và bật Chế độ nguồn điện thấp cho tôi"
+        @"🧹 Dọn sạch bộ nhớ đệm và file rác chẩn đoán ngay",
+        @"🎙 Thiết lập gọi trợ lý giọng nói Tiếng Việt thay cho Siri"
     ];
 
     for (NSString* p in prompts) {
@@ -2244,8 +2244,9 @@ HttpResult CallLlmHttp(
     CustomMdContext mdCtx = MdConfigWorkspace::Instance().BuildActivePromptContext();
     _abortFlag.store(false, std::memory_order_release);
 
+    bool hasAttachedQuote = (attachedQuote.length > 0);
     __weak __typeof__(self) weakSelf = self;
-    _agentThread = std::thread([self, weakSelf, cfg, mdCtx, historySnapshot, userMsg, cardRefs, spokenInput]() {
+    _agentThread = std::thread([self, weakSelf, cfg, mdCtx, historySnapshot, userMsg, hasAttachedQuote, cardRefs, spokenInput]() {
         struct TurnCleanup {
             AgyChatViewController* owner;
             ~TurnCleanup() {
@@ -2255,11 +2256,29 @@ HttpResult CallLlmHttp(
             }
         } cleanup{self};
 
-        const std::string sysPrompt = BuildChatAgentSystemPrompt(mdCtx);
+        std::string finalAnswer;
+
+        // 0. Zero-Latency Local Vietnamese Siri Reflex (< 20ms, zero network wait, zero screenshots!)
+        if (!hasAttachedQuote) {
+            std::string reflexPill, reflexReply;
+            if (SystemToolsExecutor::TryInstantLocalSiriReflex(userMsg, cfg, self->_abortFlag, reflexPill, reflexReply)) {
+                NSString* nsPill = ToNs("⚡ " + reflexPill);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong __typeof__(weakSelf) s = weakSelf;
+                    if (s) [s addToolPill:nsPill toCard:cardRefs];
+                });
+                finalAnswer = std::move(reflexReply);
+            }
+        }
+
+        CustomMdContext liveMdCtx = mdCtx;
+        if (finalAnswer.empty()) {
+            liveMdCtx.liveSystemSnapshot = SystemToolsExecutor::BuildLiveSystemSnapshot();
+        }
+        const std::string sysPrompt = finalAnswer.empty() ? BuildChatAgentSystemPrompt(liveMdCtx) : "";
         std::vector<ToolObservation> observations;
         std::vector<std::string> fingerprints;
         std::string latestJpegB64;
-        std::string finalAnswer;
         AgentConfig activeCfg = cfg;
         std::vector<std::string> candidateKeys = SplitApiKeys(cfg.apiKey);
         std::vector<std::string> candidateModels = BuildModelFallbackChain(cfg);
@@ -2267,7 +2286,7 @@ HttpResult CallLlmHttp(
         size_t activeModelIdx = 0;
         bool announcedFallback = false;
 
-        for (int step = 1; step <= activeCfg.maxSteps; ++step) {
+        for (int step = 1; finalAnswer.empty() && step <= activeCfg.maxSteps; ++step) {
             if (self->_abortFlag.load(std::memory_order_acquire)) {
                 finalAnswer = "⏹ Đã dừng thực thi theo yêu cầu của bạn.";
                 break;
@@ -2376,44 +2395,60 @@ HttpResult CallLlmHttp(
                 break;
             }
 
-            std::string argsStr = SerializeJson(decision.toolArgs);
-            fingerprints.push_back(decision.toolName + ":" + argsStr);
+            bool allActionsOk = true;
+            for (const auto& actionItem : decision.batchActions) {
+                if (self->_abortFlag.load(std::memory_order_acquire)) break;
 
-            NSString* pillText = ToNs("⚡ " + decision.statusLabel + "  [" + decision.toolName + "]");
-            dispatch_async(dispatch_get_main_queue(), ^{
-                __strong __typeof__(weakSelf) s = weakSelf;
-                if (s) {
-                    [s addToolPill:pillText toCard:cardRefs];
-                    cardRefs.replyTextView.text = @"Đang thực thi trên thiết bị...";
+                std::string argsStr = SerializeJson(actionItem.toolArgs);
+                fingerprints.push_back(actionItem.toolName + ":" + argsStr);
+
+                std::string lbl = actionItem.statusLabel.empty() ? decision.statusLabel : actionItem.statusLabel;
+                NSString* pillText = ToNs("⚡ " + lbl + "  [" + actionItem.toolName + "]");
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong __typeof__(weakSelf) s = weakSelf;
+                    if (s) {
+                        [s addToolPill:pillText toCard:cardRefs];
+                        cardRefs.replyTextView.text = @"Đang thực thi trực tiếp...";
+                    }
+                });
+
+                ToolExecutionOutput toolOut = SystemToolsExecutor::ExecuteTool(
+                    actionItem.toolName,
+                    actionItem.toolArgs,
+                    activeCfg,
+                    self->_abortFlag);
+
+                if (toolOut.resultJsonOrText.find("\"ok\":false") != std::string::npos) {
+                    allActionsOk = false;
                 }
-            });
 
-            ToolExecutionOutput toolOut = SystemToolsExecutor::ExecuteTool(
-                decision.toolName,
-                decision.toolArgs,
-                cfg,
-                self->_abortFlag);
-
-            if (!toolOut.attachedBase64Jpeg.empty()) {
-                latestJpegB64 = toolOut.attachedBase64Jpeg;
-            }
-            if (toolOut.attachedJpegData != nil) {
-                UIImage* snapImg = [UIImage imageWithData:toolOut.attachedJpegData];
-                if (snapImg != nil) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        cardRefs.previewImageView.image = snapImg;
-                        cardRefs.previewImageView.hidden = NO;
-                    });
+                if (!toolOut.attachedBase64Jpeg.empty()) {
+                    latestJpegB64 = toolOut.attachedBase64Jpeg;
                 }
+                if (toolOut.attachedJpegData != nil) {
+                    UIImage* snapImg = [UIImage imageWithData:toolOut.attachedJpegData];
+                    if (snapImg != nil) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            cardRefs.previewImageView.image = snapImg;
+                            cardRefs.previewImageView.hidden = NO;
+                        });
+                    }
+                }
+
+                observations.push_back(ToolObservation{
+                    step,
+                    actionItem.toolName,
+                    argsStr,
+                    toolOut.resultJsonOrText,
+                    ""
+                });
             }
 
-            observations.push_back(ToolObservation{
-                step,
-                decision.toolName,
-                argsStr,
-                toolOut.resultJsonOrText,
-                ""
-            });
+            // Single-trip Siri Instant Exec: finish immediately with reply without a 2nd LLM network wait!
+            if (decision.finishAfterActions && allActionsOk && !decision.replyText.empty()) {
+                finalAnswer = decision.replyText;
+                break;
+            }
         }
 
         if (finalAnswer.empty()) {

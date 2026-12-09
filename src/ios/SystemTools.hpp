@@ -15,6 +15,15 @@ struct ToolExecutionOutput {
 
 class SystemToolsExecutor {
 public:
+    static std::string BuildLiveSystemSnapshot();
+
+    static bool TryInstantLocalSiriReflex(
+        const std::string& rawUserText,
+        const core::AgentConfig& cfg,
+        const std::atomic<bool>& abortFlag,
+        std::string& outStatusPill,
+        std::string& outReplyText);
+
     static ToolExecutionOutput ExecuteTool(
         const std::string& toolName,
         const core::JsonValue& args,
